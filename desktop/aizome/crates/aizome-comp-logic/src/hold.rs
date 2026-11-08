@@ -1,4 +1,6 @@
-//! Holding ❖ by itself shows the keyboard reference.
+//! A modifier held by itself shows the keyboard reference, and pressed
+//! twice by itself shows it to stay. Which modifier for each is in the
+//! settings; ❖ for both unless they say otherwise.
 //!
 //! The compositor is the only one that sees ❖ pressed with nothing else,
 //! so the trigger is here; the reference itself is the shell's. Every key
@@ -8,12 +10,13 @@
 
 use std::time::{Duration, Instant};
 
+use aizome_comp_core::aizome_config::ReferenceKey;
 use aizome_comp_core::aizome_ipc::Event;
 use aizome_comp_core::input::MODIFIER_KEYS;
 use aizome_comp_core::logic::{KeyDecision, KeyEvent};
 use aizome_comp_core::timers::TimerId;
 use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
-use smithay::input::keyboard::keysyms;
+use smithay::input::keyboard::{Keysym, ModifiersState, keysyms};
 use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
 
 use crate::bindings::Mods;
@@ -24,6 +27,10 @@ pub const NAMESPACE: &str = "aizome-keyboard-reference";
 
 /// How long the shell has to put it up before keys stop waiting for it.
 const MAP_WAIT: Duration = Duration::from_millis(500);
+
+/// How long each part of a double press may take: the first press, the
+/// gap, the second press.
+const DOUBLE_WINDOW: Duration = Duration::from_millis(300);
 
 /// Where a hold has got to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,10 +49,10 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyInput {
     pub pressed: bool,
-    /// The key means Super (through the keymap in force).
-    pub is_super: bool,
-    /// Super is still down, after this key.
-    pub logo_down: bool,
+    /// The key means the trigger (through the keymap in force).
+    pub is_trigger: bool,
+    /// The trigger is still down, after this key.
+    pub trigger_down: bool,
     /// Another key is down besides this one.
     pub others_down: bool,
 }
@@ -72,9 +79,9 @@ pub struct Machine {
 impl Machine {
     /// A key went down or up. `may_start`: nothing rules a hold out now.
     pub fn key(&mut self, k: KeyInput, may_start: bool) -> Effect {
-        let released = !k.pressed && !k.logo_down;
+        let released = !k.pressed && !k.trigger_down;
         let (next, effect) = match self.phase {
-            Phase::Idle if k.pressed && k.is_super => {
+            Phase::Idle if k.pressed && k.is_trigger => {
                 if may_start && !k.others_down {
                     self.generation = self.generation.wrapping_add(1);
                     (Phase::Pending, Effect::Arm(self.generation))
@@ -85,7 +92,7 @@ impl Machine {
             Phase::Idle => (Phase::Idle, Effect::Nothing),
             Phase::Pending if released => (Phase::Idle, Effect::Disarm),
             // A second ❖ (on another keyboard) is still ❖ alone.
-            Phase::Pending if k.pressed && !k.is_super => (Phase::Spoiled, Effect::Disarm),
+            Phase::Pending if k.pressed && !k.is_trigger => (Phase::Spoiled, Effect::Disarm),
             Phase::Pending => (Phase::Pending, Effect::Nothing),
             Phase::Visible if released => (Phase::Idle, Effect::Hide),
             Phase::Visible => (Phase::Visible, Effect::Nothing),
@@ -124,10 +131,61 @@ impl Machine {
     }
 }
 
+/// A key on the way to being a double press.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Press {
+    #[default]
+    None,
+    FirstDown(Instant),
+    Released(Instant),
+    SecondDown(Instant),
+}
+
+/// Two quick presses of a modifier with nothing else: it counts when the
+/// second is let go, so a press that turns into a chord or a hold isn't one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DoublePress {
+    press: Press,
+}
+
+impl DoublePress {
+    /// A key went down or up; true when that made a double press. `input`
+    /// says of this gesture's modifier what [`Machine::key`]'s does of its.
+    pub fn key(&mut self, input: KeyInput, may_start: bool, now: Instant) -> bool {
+        let quick = |since: Instant| now.duration_since(since) <= DOUBLE_WINDOW;
+        let alone = input.is_trigger && !input.others_down;
+        let (next, fired) = match (self.press, input.pressed) {
+            (Press::None, true) if alone && may_start => (Press::FirstDown(now), false),
+            (Press::FirstDown(at), false) if input.is_trigger && !input.trigger_down && quick(at) => {
+                (Press::Released(now), false)
+            }
+            (Press::Released(at), true) if alone && may_start && quick(at) => (Press::SecondDown(now), false),
+            // Too slow to be the second: it may be the first of another.
+            (Press::Released(_), true) if alone && may_start => (Press::FirstDown(now), false),
+            (Press::SecondDown(at), false) if input.is_trigger && !input.trigger_down => (Press::None, quick(at)),
+            // The other Shift, say, let go while this one's down.
+            (p @ (Press::FirstDown(_) | Press::SecondDown(_)), false) if input.trigger_down => (p, false),
+            (p @ Press::Released(_), false) => (p, false),
+            (p @ (Press::FirstDown(_) | Press::SecondDown(_)), true) if input.is_trigger && !input.others_down => {
+                (p, false)
+            }
+            _ => (Press::None, false),
+        };
+        self.press = next;
+        fired
+    }
+
+    /// Whatever it was, it wasn't a double press.
+    pub fn cancel(&mut self) {
+        self.press = Press::None;
+    }
+}
+
 /// The hold, and what it holds of the compositor's.
 #[derive(Default)]
 pub struct Hold {
     pub machine: Machine,
+    pub double: DoublePress,
     timer: Option<TimerId>,
     /// When the reference was asked for.
     shown_at: Option<Instant>,
@@ -152,6 +210,7 @@ fn apply(st: &mut State, effect: Effect) {
         Effect::Show => {
             let h = &mut st.lg.m().hold;
             h.timer = None;
+            h.double.cancel();
             h.shown_at = Some(Instant::now());
             h.mapped = false;
             binding(st, "keyboard-reference-show");
@@ -173,13 +232,23 @@ fn disarm(st: &mut State) {
 
 /// A key on its way through; it goes on whatever happens here.
 pub fn observe(st: &mut State, ev: &KeyEvent<'_>) {
-    let is_super = ev.syms.iter().any(|s| matches!(s.raw(), keysyms::KEY_Super_L | keysyms::KEY_Super_R));
     let others_down =
         st.az.seat.get_keyboard().is_some_and(|k| k.pressed_keys().into_iter().any(|code| code != ev.keycode));
-    let input = KeyInput { pressed: ev.pressed, is_super, logo_down: ev.mods.logo, others_down };
-    let may_start = may_start(st);
-    let effect = st.lg.m().hold.machine.key(input, may_start);
+    let input = |key: ReferenceKey| KeyInput {
+        pressed: ev.pressed,
+        is_trigger: means(key, ev.syms),
+        trigger_down: is_down(key, &ev.mods),
+        others_down,
+    };
+    let (hold_key, double_key) = (st.az.settings.keys.hold_modifier(), st.az.settings.keys.double_modifier());
+    let free = may_start(st);
+    let effect = st.lg.m().hold.machine.key(input(hold_key), free && hold_key != ReferenceKey::Off);
     apply(st, effect);
+    // A double press may close it again, once it has the keys.
+    let may_double = double_key != ReferenceKey::Off && (free || reference_has_keys(st));
+    if st.lg.m().hold.double.key(input(double_key), may_double, Instant::now()) {
+        st.az.ipc.emit(&Event::Binding { action: "keyboard-reference".into(), pointer: None, output: None });
+    }
     // What the shell can't hear for itself.
     let held = Mods::from_state(&ev.mods);
     if reference_has_keys(st) {
@@ -197,7 +266,30 @@ pub fn observe(st: &mut State, ev: &KeyEvent<'_>) {
     }
 }
 
-/// Whether ❖ may start a hold now: not over the lock, an overlay, a menu,
+/// Whether a key means this modifier, through the keymap in force.
+fn means(key: ReferenceKey, syms: &[Keysym]) -> bool {
+    let (left, right) = match key {
+        ReferenceKey::Off => return false,
+        ReferenceKey::Super => (keysyms::KEY_Super_L, keysyms::KEY_Super_R),
+        ReferenceKey::Ctrl => (keysyms::KEY_Control_L, keysyms::KEY_Control_R),
+        ReferenceKey::Alt => (keysyms::KEY_Alt_L, keysyms::KEY_Alt_R),
+        ReferenceKey::Shift => (keysyms::KEY_Shift_L, keysyms::KEY_Shift_R),
+    };
+    syms.iter().any(|s| s.raw() == left || s.raw() == right)
+}
+
+/// Whether this modifier is down.
+fn is_down(key: ReferenceKey, mods: &ModifiersState) -> bool {
+    match key {
+        ReferenceKey::Off => false,
+        ReferenceKey::Super => mods.logo,
+        ReferenceKey::Ctrl => mods.ctrl,
+        ReferenceKey::Alt => mods.alt,
+        ReferenceKey::Shift => mods.shift,
+    }
+}
+
+/// Whether a modifier may start a gesture now: not over the lock, an overlay, a menu,
 /// a surface keeping the keys, or a client that asked for every key (a VM,
 /// a remote desktop).
 fn may_start(st: &State) -> bool {
@@ -256,6 +348,7 @@ pub fn timer(st: &mut State, generation: u32) {
 
 /// Ends a hold, wherever it had got to.
 pub fn cancel(st: &mut State) {
+    st.lg.m().hold.double.cancel();
     let effect = st.lg.m().hold.machine.cancel();
     apply(st, effect);
 }
@@ -263,6 +356,7 @@ pub fn cancel(st: &mut State) {
 /// A button went down: ❖ is part of a click (❖-right-click). The reference,
 /// once up, is left alone.
 pub fn pointer_pressed(st: &mut State) {
+    st.lg.m().hold.double.cancel();
     if st.lg.r().hold.machine.phase == Phase::Pending {
         cancel(st);
     }
@@ -279,14 +373,14 @@ pub fn close_for_lock(st: &mut State) {
 mod tests {
     use super::*;
 
-    const SUPER_DOWN: KeyInput = KeyInput { pressed: true, is_super: true, logo_down: true, others_down: false };
-    const SUPER_UP: KeyInput = KeyInput { pressed: false, is_super: true, logo_down: false, others_down: false };
-    const OTHER_DOWN: KeyInput = KeyInput { pressed: true, is_super: false, logo_down: true, others_down: true };
-    const OTHER_UP: KeyInput = KeyInput { pressed: false, is_super: false, logo_down: true, others_down: true };
+    const TRIGGER_DOWN: KeyInput = KeyInput { pressed: true, is_trigger: true, trigger_down: true, others_down: false };
+    const TRIGGER_UP: KeyInput = KeyInput { pressed: false, is_trigger: true, trigger_down: false, others_down: false };
+    const OTHER_DOWN: KeyInput = KeyInput { pressed: true, is_trigger: false, trigger_down: true, others_down: true };
+    const OTHER_UP: KeyInput = KeyInput { pressed: false, is_trigger: false, trigger_down: true, others_down: true };
 
     fn armed() -> (Machine, u32) {
         let mut m = Machine::default();
-        let Effect::Arm(generation) = m.key(SUPER_DOWN, true) else { panic!("not armed") };
+        let Effect::Arm(generation) = m.key(TRIGGER_DOWN, true) else { panic!("not armed") };
         (m, generation)
     }
 
@@ -296,10 +390,78 @@ mod tests {
         m
     }
 
+    fn press(d: &mut DoublePress, input: KeyInput, at: Instant) -> bool {
+        d.key(input, true, at)
+    }
+
+    /// Two presses, each `held` long, `gap` apart; whether they counted.
+    fn twice(held: u64, gap: u64) -> bool {
+        let ms = |n: u64| Duration::from_millis(n);
+        let t = Instant::now();
+        let mut d = DoublePress::default();
+        assert!(!press(&mut d, TRIGGER_DOWN, t));
+        assert!(!press(&mut d, TRIGGER_UP, t + ms(held)));
+        assert!(!press(&mut d, TRIGGER_DOWN, t + ms(held + gap)));
+        press(&mut d, TRIGGER_UP, t + ms(held + gap + held))
+    }
+
+    #[test]
+    fn two_quick_presses_count_and_slow_ones_dont() {
+        assert!(twice(60, 100));
+        assert!(!twice(60, 500), "too far apart");
+        assert!(!twice(500, 60), "held too long");
+    }
+
+    #[test]
+    fn a_slow_second_press_can_begin_another() {
+        let ms = |n: u64| Duration::from_millis(n);
+        let t = Instant::now();
+        let mut d = DoublePress::default();
+        press(&mut d, TRIGGER_DOWN, t);
+        press(&mut d, TRIGGER_UP, t + ms(50));
+        press(&mut d, TRIGGER_DOWN, t + ms(900));
+        press(&mut d, TRIGGER_UP, t + ms(950));
+        press(&mut d, TRIGGER_DOWN, t + ms(1000));
+        assert!(press(&mut d, TRIGGER_UP, t + ms(1050)));
+    }
+
+    #[test]
+    fn anything_between_the_presses_spoils_it() {
+        let t = Instant::now();
+        let mut d = DoublePress::default();
+        press(&mut d, TRIGGER_DOWN, t);
+        press(&mut d, TRIGGER_UP, t);
+        let other = KeyInput { pressed: true, is_trigger: false, trigger_down: false, others_down: false };
+        press(&mut d, other, t);
+        press(&mut d, TRIGGER_DOWN, t);
+        assert!(!press(&mut d, TRIGGER_UP, t), "a key typed between");
+        let mut d = DoublePress::default();
+        press(&mut d, TRIGGER_DOWN, t);
+        press(&mut d, OTHER_DOWN, t);
+        press(&mut d, TRIGGER_UP, t);
+        press(&mut d, TRIGGER_DOWN, t);
+        assert!(!press(&mut d, TRIGGER_UP, t), "a chord isn't a press");
+        let mut d = DoublePress::default();
+        press(&mut d, TRIGGER_DOWN, t);
+        press(&mut d, TRIGGER_UP, t);
+        d.cancel();
+        press(&mut d, TRIGGER_DOWN, t);
+        assert!(!press(&mut d, TRIGGER_UP, t), "a click between");
+    }
+
+    #[test]
+    fn where_it_may_not_start_it_doesnt() {
+        let t = Instant::now();
+        let mut d = DoublePress::default();
+        for input in [TRIGGER_DOWN, TRIGGER_UP, TRIGGER_DOWN, TRIGGER_UP] {
+            assert!(!d.key(input, false, t));
+        }
+    }
+
     #[test]
     fn a_tap_shows_nothing() {
         let (mut m, generation) = armed();
-        assert_eq!(m.key(SUPER_UP, true), Effect::Disarm);
+        assert_eq!(m.key(TRIGGER_UP, true), Effect::Disarm);
         assert_eq!(m.phase, Phase::Idle);
         assert_eq!(m.timer(generation), Effect::Nothing, "a timer that lost the race");
     }
@@ -308,7 +470,7 @@ mod tests {
     fn holding_shows_and_letting_go_hides() {
         let mut m = showing();
         assert_eq!(m.phase, Phase::Visible);
-        assert_eq!(m.key(SUPER_UP, true), Effect::Hide);
+        assert_eq!(m.key(TRIGGER_UP, true), Effect::Hide);
         assert_eq!(m.phase, Phase::Idle);
     }
 
@@ -319,39 +481,43 @@ mod tests {
         assert_eq!(m.timer(generation), Effect::Nothing);
         assert_eq!(m.key(OTHER_UP, true), Effect::Nothing);
         assert_eq!(m.phase, Phase::Spoiled, "❖ still down after the chord doesn't start again");
-        assert_eq!(m.key(SUPER_UP, true), Effect::Nothing);
-        assert!(matches!(m.key(SUPER_DOWN, true), Effect::Arm(_)), "the next hold counts");
+        assert_eq!(m.key(TRIGGER_UP, true), Effect::Nothing);
+        assert!(matches!(m.key(TRIGGER_DOWN, true), Effect::Arm(_)), "the next hold counts");
     }
 
     #[test]
     fn super_pressed_with_another_key_down_is_a_chord() {
         let mut m = Machine::default();
-        assert_eq!(m.key(KeyInput { others_down: true, ..SUPER_DOWN }, true), Effect::Nothing);
+        assert_eq!(m.key(KeyInput { others_down: true, ..TRIGGER_DOWN }, true), Effect::Nothing);
         assert_eq!(m.phase, Phase::Spoiled);
     }
 
     #[test]
     fn nothing_starts_where_it_may_not() {
         let mut m = Machine::default();
-        assert_eq!(m.key(SUPER_DOWN, false), Effect::Nothing);
+        assert_eq!(m.key(TRIGGER_DOWN, false), Effect::Nothing);
         assert_eq!(m.phase, Phase::Spoiled);
     }
 
     #[test]
     fn a_repeated_press_changes_nothing() {
         let (mut m, generation) = armed();
-        assert_eq!(m.key(SUPER_DOWN, true), Effect::Nothing);
+        assert_eq!(m.key(TRIGGER_DOWN, true), Effect::Nothing);
         assert_eq!(m.timer(generation), Effect::Show, "the first delay still counts");
-        assert_eq!(m.key(SUPER_DOWN, true), Effect::Nothing, "and no second Show");
+        assert_eq!(m.key(TRIGGER_DOWN, true), Effect::Nothing, "and no second Show");
     }
 
     #[test]
     fn two_supers_on_two_keyboards_are_one_hold() {
         let mut m = showing();
-        assert_eq!(m.key(SUPER_DOWN, true), Effect::Nothing);
-        assert_eq!(m.key(KeyInput { logo_down: true, ..SUPER_UP }, true), Effect::Nothing, "the other is still down");
+        assert_eq!(m.key(TRIGGER_DOWN, true), Effect::Nothing);
+        assert_eq!(
+            m.key(KeyInput { trigger_down: true, ..TRIGGER_UP }, true),
+            Effect::Nothing,
+            "the other is still down"
+        );
         assert_eq!(m.phase, Phase::Visible);
-        assert_eq!(m.key(SUPER_UP, true), Effect::Hide);
+        assert_eq!(m.key(TRIGGER_UP, true), Effect::Hide);
     }
 
     #[test]
@@ -367,7 +533,7 @@ mod tests {
         assert_eq!(m.cancel(), Effect::Hide);
         assert_eq!(m.phase, Phase::Spoiled);
         assert_eq!(m.cancel(), Effect::Nothing, "once");
-        assert_eq!(m.key(SUPER_UP, true), Effect::Nothing);
+        assert_eq!(m.key(TRIGGER_UP, true), Effect::Nothing);
         assert_eq!(m.phase, Phase::Idle);
         let (mut m, generation) = armed();
         assert_eq!(m.cancel(), Effect::Disarm);

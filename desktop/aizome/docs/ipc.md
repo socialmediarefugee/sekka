@@ -348,7 +348,8 @@ Sent to subscribers as `binding` events, for the shell:
 | brightness keys | `brightness-up`, `brightness-down` |
 | media keys | `play-pause`, `next`, `previous`, `stop` |
 | ❖-right-click | `app-menu`, with `pointer` and `output` |
-| ❖ held alone for `[keys] reference_hold_ms` (default 600; 0 turns it off) | `keyboard-reference-show`, then `keyboard-reference-hide` when ❖ is let go |
+| `[keys] reference_hold_key` (default `super`; `ctrl`, `alt`, `shift`, `off`) held alone for `reference_hold_ms` (default 600; 0 turns it off) | `keyboard-reference-show`, then `keyboard-reference-hide` when it's let go |
+| `[keys] reference_double_key` (default `super`; as above) pressed twice alone within 300 ms | `keyboard-reference`, to stay until Escape; again closes it |
 | — (for `[keys.bindings]`) | `keyboard-reference` (opens it to stay until Escape, or closes it) |
 
 Pointer bindings handled by the compositor: ⌃❖-drag moves the window under

@@ -265,7 +265,8 @@ keys), so the palette learns.
 
 ## Keyboard reference
 
-Hold ❖ by itself and the shortcuts the keyboard has show over everything on
+Hold ❖ by itself (or the modifier chosen in Settei's Keyboard → Shortcuts)
+and the shortcuts the keyboard has show over everything on
 the display with the focus: the focused app's on one side, Aizome's on the
 other, under their categories. Letting go closes it. Typing while it's held
 starts a search and keeps it open, until Escape; the `keyboard-reference`
@@ -281,8 +282,11 @@ so. An app that publishes no menus gets the window commands the shell's
 fallback menus offer, and a sentence saying that's all Aizome knows.
 
 The compositor decides when a hold is one (`aizome-comp-logic/src/hold.rs`).
-It watches each key on its way and takes none: ❖ tapped, and ❖ with any
-other key or button, go on as they always did. While the reference shows it
+Pressing the modifier chosen for it twice, quickly and with nothing else,
+shows it to stay; it counts as the second press is let go, so a chord or a
+hold is never one. It watches each key on its way and takes none: the key
+tapped, and with any other key or button, goes on as it always did, and an
+app that answers a double Shift or Ctrl of its own still will. While the reference shows it
 has the keyboard, as an exclusive layer surface, and no binding runs, so
 nothing reaches the app behind it.
 

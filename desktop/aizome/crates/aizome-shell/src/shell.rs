@@ -1686,8 +1686,11 @@ impl Program for Shell {
                     use crate::reference::{ReferenceEvent, key_event, view};
                     let inner =
                         view::view(&self.reference_view_of(r), r.size).map(|m| Msg::Reference(ReferenceEvent::Ui(m)));
-                    crate::widgets::keys::focus_keys(inner, |k| key_event(k).map(Msg::Reference))
-                        .id(crate::reference::KEYS)
+                    {
+                        let typing = r.field_has_keys;
+                        crate::widgets::keys::focus_keys(inner, move |k| key_event(k, typing).map(Msg::Reference))
+                    }
+                    .id(crate::reference::KEYS)
                 }
                 None => aizome_kit::space(0.0),
             },

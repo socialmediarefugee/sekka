@@ -329,3 +329,35 @@ fn a_narrow_display_stacks_the_columns() {
     assert!(row.width() > 500.0, "the whole width, the other list below it: {row:?}");
     h.save_png(p, shots().join("reference-narrow.png"), 2.0);
 }
+
+#[test]
+fn a_hold_on_another_modifier_keeps_it_open_without_narrowing() {
+    let mut h = scene(false);
+    h.program_mut().settings.keys.reference_hold_key = "ctrl".into();
+    let p = open(&mut h);
+    let (_, all) = titles(&h);
+    modifiers(&mut h, true, false, false, false);
+    assert_eq!(titles(&h).1, all, "⌃ is what's holding it open");
+    modifiers(&mut h, true, false, true, false);
+    assert_eq!(titles(&h).1, ["Take Window to Previous Desk"], "⌃⇧ narrows to what it starts");
+    modifiers(&mut h, true, false, false, false);
+    // Typing with ⌃ held starts a search, as with ❖.
+    h.key(p, Key::Character("c".into()), Modifiers::CONTROL);
+    let r = h.program().reference.as_ref().unwrap();
+    assert_eq!(r.query, "c");
+    assert!(r.pinned);
+}
+
+#[test]
+fn opened_by_a_double_press_it_has_the_field_ready_and_stays() {
+    let mut h = scene(false);
+    say_bindings(&mut h, bindings());
+    event(&mut h, "keyboard-reference");
+    let p = window_titled(&h, "Keyboard Reference");
+    event(&mut h, "keyboard-reference-hide");
+    assert!(h.program().reference.is_some(), "nothing is holding it");
+    h.type_text(p, "desk");
+    assert_eq!(h.program().reference.as_ref().unwrap().query, "desk");
+    event(&mut h, "keyboard-reference");
+    assert!(h.program().reference.is_none(), "again closes it");
+}

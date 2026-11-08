@@ -40,6 +40,8 @@ pub struct ReferenceView {
     pub desktop_note: Option<String>,
     pub desktop: Vec<Group>,
     pub pinned: bool,
+    /// The modifier that's holding it open.
+    pub hold_glyph: &'static str,
 }
 
 /// The surface's size on a display of this logical size, with its shadow.
@@ -169,13 +171,17 @@ pub fn view(v: &ReferenceView, size: Size) -> Element<ReferenceMsg> {
         column(vec![app, desktop]).width(w - 2.0).into()
     };
     let body = scroll(columns).width(w - 2.0).height((h - QUERY - FOOTER - 2.0).max(1.0));
-    let hint = if v.pinned { "esc closes" } else { "let go of ❖ to close · type to keep it open" };
-    let footer = drawn(w - 2.0, FOOTER, hint, move |cx| {
+    let hint = if v.pinned {
+        "esc closes".to_owned()
+    } else {
+        format!("let go of {} to close · type to keep it open", v.hold_glyph)
+    };
+    let footer = drawn(w - 2.0, FOOTER, hint.clone(), move |cx| {
         let t = cx.theme();
         let b = cx.bounds();
         cx.canvas.fill_rect(Rect::new(0.0, 0.0, b.x1, 1.0), t.line());
         let s = look::ui(12.0, typeface::WEIGHT_REGULAR, t.text3());
-        cx.draw_text_in(hint, &s, Rect::new(18.0, 1.0, b.x1 - 18.0, b.y1), Align::Start);
+        cx.draw_text_in(&hint, &s, Rect::new(18.0, 1.0, b.x1 - 18.0, b.y1), Align::Start);
         cx.draw_text_in(
             "Shortcuts the app and Aizome have registered",
             &s,

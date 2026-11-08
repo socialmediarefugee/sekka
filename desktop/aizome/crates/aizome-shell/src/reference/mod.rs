@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod view;
 
+use aizome_config::ReferenceKey;
 use aizome_ipc::Request;
 use aizome_kit::prelude::*;
 use aizome_kit::sidestep_ui::{Key, KeyEvent, NamedKey};
@@ -34,6 +35,8 @@ pub struct ReferenceState {
     /// It stays when ❖ is let go.
     pub pinned: bool,
     pub query: String,
+    /// The search field has the keys (❖ is down otherwise, or was).
+    pub field_has_keys: bool,
     pub held: Held,
     pub catalog: Catalog,
     pub size: Size,
@@ -48,11 +51,24 @@ pub enum ReferenceEvent {
     Close,
 }
 
+/// A modifier's glyph.
+fn glyph_of(key: ReferenceKey) -> &'static str {
+    use aizome_theme::glyphs::{ALT, CONTROL, SHIFT, SUPER};
+    match key {
+        ReferenceKey::Off | ReferenceKey::Super => SUPER,
+        ReferenceKey::Ctrl => CONTROL,
+        ReferenceKey::Alt => ALT,
+        ReferenceKey::Shift => SHIFT,
+    }
+}
+
 /// What a key does in the reference (the keys the search field leaves).
-pub fn key_event(k: &KeyEvent) -> Option<ReferenceEvent> {
+/// Until the field has the keys, a character starts a search, whichever
+/// modifier is holding the reference open.
+pub fn key_event(k: &KeyEvent, field_has_keys: bool) -> Option<ReferenceEvent> {
     match &k.key {
         Key::Named(NamedKey::Escape) => Some(ReferenceEvent::Close),
-        Key::Character(c) if k.modifiers.super_key() => Some(ReferenceEvent::Type(c.clone())),
+        Key::Character(c) if !field_has_keys || k.modifiers.super_key() => Some(ReferenceEvent::Type(c.clone())),
         _ => None,
     }
 }
@@ -67,8 +83,11 @@ impl Shell {
     pub fn reference_binding(&mut self, action: &str, cx: &mut Cx<Msg>) -> bool {
         match action {
             "keyboard-reference-show" => self.open_reference(false, cx),
-            "keyboard-reference-hide" => match &self.reference {
-                Some(r) if r.pinned => cx.focus(QUERY_FIELD),
+            "keyboard-reference-hide" => match &mut self.reference {
+                Some(r) if r.pinned => {
+                    r.field_has_keys = true;
+                    cx.focus(QUERY_FIELD);
+                }
                 Some(_) => self.close_reference(cx),
                 None => {}
             },
@@ -96,11 +115,12 @@ impl Shell {
             LayerOptions::new(Layer::Overlay, NAMESPACE).keyboard(KeyboardInteractivity::Exclusive).output(output);
         let window = cx.open_window(layer(opts, size.width, size.height, "Keyboard Reference"));
         self.surfaces.insert(window, Surface::Reference);
-        let held = Held { logo: !pinned, ..Held::default() };
+        let held = if pinned { Held::default() } else { Held::only(self.settings.keys.hold_modifier()) };
         self.reference = Some(ReferenceState {
             window,
             pinned,
             query: String::new(),
+            field_has_keys: pinned,
             held,
             catalog: self.reference_catalog(),
             size,
@@ -191,6 +211,8 @@ impl Shell {
     /// What the reference in `r` shows.
     pub fn reference_view_of(&self, r: &ReferenceState) -> ReferenceView {
         let c = &r.catalog;
+        // Opened to stay, nothing is holding it: ❖ narrows like the rest.
+        let holding = if r.pinned { ReferenceKey::Off } else { self.settings.keys.hold_modifier() };
         let app_note = (!c.app_published && self.wm.focused_window().is_some()).then(|| {
             "This app doesn't tell Aizome its shortcuts, so only the window commands Aizome adds are listed.".to_owned()
         });
@@ -198,10 +220,11 @@ impl Shell {
             query: r.query.clone(),
             app_name: c.app_name.clone().unwrap_or_else(|| "Aizome".into()),
             app_note,
-            app: catalog::groups(&c.app, &r.query, r.held),
+            app: catalog::groups(&c.app, &r.query, r.held, holding),
             desktop_note: (!c.desktop_known).then(|| "Aizome's shortcuts aren't available right now.".to_owned()),
-            desktop: catalog::groups(&c.desktop, &r.query, r.held),
+            desktop: catalog::groups(&c.desktop, &r.query, r.held, holding),
             pinned: r.pinned,
+            hold_glyph: glyph_of(self.settings.keys.hold_modifier()),
         }
     }
 }

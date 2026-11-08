@@ -526,19 +526,67 @@ pub struct Keys {
     /// (`"overview"`, `"spawn foot"`, `"none"` to unbind). See the
     /// compositor's documentation for the action names.
     pub bindings: BTreeMap<String, String>,
-    /// How long ❖ is held alone before the keyboard reference shows, in
-    /// milliseconds; 0 turns the hold off.
+    /// The modifier held alone to show the keyboard reference: `super`,
+    /// `ctrl`, `alt`, `shift` or `off`.
+    pub reference_hold_key: String,
+    /// How long it's held before the reference shows, in milliseconds; 0
+    /// turns the hold off.
     pub reference_hold_ms: u32,
+    /// The modifier pressed twice to show the reference, to stay until
+    /// Escape: as `reference_hold_key`.
+    pub reference_double_key: String,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
 
+/// A modifier that shows the keyboard reference, or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceKey {
+    Off,
+    Super,
+    Ctrl,
+    Alt,
+    Shift,
+}
+
+impl ReferenceKey {
+    pub const ALL: [ReferenceKey; 5] =
+        [ReferenceKey::Off, ReferenceKey::Super, ReferenceKey::Ctrl, ReferenceKey::Alt, ReferenceKey::Shift];
+
+    /// As settings.toml writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            ReferenceKey::Off => "off",
+            ReferenceKey::Super => "super",
+            ReferenceKey::Ctrl => "ctrl",
+            ReferenceKey::Alt => "alt",
+            ReferenceKey::Shift => "shift",
+        }
+    }
+
+    /// A name from settings.toml; one this version doesn't know is ❖.
+    fn named(name: &str) -> ReferenceKey {
+        ReferenceKey::ALL.into_iter().find(|k| k.name() == name.trim().to_lowercase()).unwrap_or(ReferenceKey::Super)
+    }
+}
+
 impl Keys {
-    /// How long ❖ is held alone before the keyboard reference shows; none
-    /// when the hold is off. A value too short to tell from a chord, or
-    /// too long to mean anything, is brought within reason.
+    /// The modifier held to show the keyboard reference.
+    pub fn hold_modifier(&self) -> ReferenceKey {
+        if self.reference_hold_ms == 0 { ReferenceKey::Off } else { ReferenceKey::named(&self.reference_hold_key) }
+    }
+
+    /// The modifier pressed twice to show the keyboard reference.
+    pub fn double_modifier(&self) -> ReferenceKey {
+        ReferenceKey::named(&self.reference_double_key)
+    }
+
+    /// How long the hold's modifier is held alone before the keyboard
+    /// reference shows; none when the hold is off. A value too short to
+    /// tell from a chord, or too long to mean anything, is brought within
+    /// reason.
     pub fn reference_hold(&self) -> Option<std::time::Duration> {
-        (self.reference_hold_ms > 0)
+        (self.hold_modifier() != ReferenceKey::Off)
             .then(|| std::time::Duration::from_millis(u64::from(self.reference_hold_ms.clamp(150, 5000))))
     }
 }
@@ -550,7 +598,9 @@ impl Default for Keys {
             terminals: default_terminals(),
             legacy_terminal: None,
             bindings: BTreeMap::new(),
+            reference_hold_key: "super".to_owned(),
             reference_hold_ms: 600,
+            reference_double_key: "super".to_owned(),
             extra: toml::Table::new(),
         }
     }
@@ -879,6 +929,20 @@ mod tests {
         assert!(s.windows.stack_new_windows_of_same_app);
         assert_eq!(s.appearance.cursor_theme, "Adwaita");
         assert_eq!(s.appearance.motion_ms(), 80);
+    }
+
+    #[test]
+    fn the_references_keys_read_as_written() {
+        let keys = |t: &str| Settings::from_toml(&format!("[keys]\n{t}\n")).unwrap().keys;
+        let d = Keys::default();
+        assert_eq!((d.hold_modifier(), d.double_modifier()), (ReferenceKey::Super, ReferenceKey::Super));
+        let k = keys("reference_hold_key = \"ctrl\"\nreference_double_key = \"off\"");
+        assert_eq!((k.hold_modifier(), k.double_modifier()), (ReferenceKey::Ctrl, ReferenceKey::Off));
+        assert_eq!(keys("reference_double_key = \"Shift\"").double_modifier(), ReferenceKey::Shift);
+        assert_eq!(keys("reference_hold_key = \"meta-ish\"").hold_modifier(), ReferenceKey::Super);
+        let off = keys("reference_hold_ms = 0");
+        assert_eq!((off.hold_modifier(), off.reference_hold()), (ReferenceKey::Off, None));
+        assert_eq!(keys("reference_hold_key = \"off\"").reference_hold(), None);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //!
 //! Untrusted text comes in with an app's menus, so it's cut to size here.
 
+use aizome_config::ReferenceKey;
 use aizome_ipc::{BindingContext, BindingOwner, KeyBinding};
 use aizome_search::{Candidate, Query, rank};
 use aizome_shell_proto as proto;
@@ -89,9 +90,19 @@ pub struct Held {
 }
 
 impl Held {
-    /// ❖ alone is how the reference is held open, so it doesn't narrow it.
-    fn narrows(&self) -> bool {
-        self.ctrl || self.alt || self.shift
+    /// The modifier holding the reference open, as what's held.
+    pub fn only(key: ReferenceKey) -> Held {
+        Held {
+            ctrl: key == ReferenceKey::Ctrl,
+            alt: key == ReferenceKey::Alt,
+            shift: key == ReferenceKey::Shift,
+            logo: key == ReferenceKey::Super,
+        }
+    }
+
+    /// Whether anything is held beyond what holds the reference open.
+    fn narrows(&self, holding: ReferenceKey) -> bool {
+        *self != Held::default() && *self != Held::only(holding)
     }
 
     fn starts(&self, t: &proto::Shortcut) -> bool {
@@ -424,10 +435,10 @@ pub fn resolve_conflicts(app: Vec<Entry>, desktop: &[Entry]) -> Vec<Entry> {
 /// `entries` for `query` and the modifiers held, under their headings, in
 /// their own order. Typing wins over modifiers, so a capital doesn't narrow
 /// the list under the search.
-pub fn groups(entries: &[Entry], query: &str, held: Held) -> Vec<Group> {
+pub fn groups(entries: &[Entry], query: &str, held: Held, holding: ReferenceKey) -> Vec<Group> {
     let q = query.trim();
     let keep: Vec<bool> = if q.is_empty() {
-        entries.iter().map(|e| !held.narrows() || held.starts(&e.trigger)).collect()
+        entries.iter().map(|e| !held.narrows(holding) || held.starts(&e.trigger)).collect()
     } else {
         let candidates: Vec<Candidate> = entries
             .iter()
@@ -599,18 +610,24 @@ mod tests {
     #[test]
     fn search_finds_words_the_title_doesnt_use() {
         let d = desktop();
-        let found = groups(&d, "capture", Held::default());
+        let found = groups(&d, "capture", Held::default(), ReferenceKey::Super);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rows[0].title, "Screenshot of an Area");
-        assert!(groups(&d, "mission control", Held::default())[0].rows[0].title.contains("Overview"));
-        assert!(groups(&d, "zzzz", Held::default()).is_empty());
+        assert!(
+            groups(&d, "mission control", Held::default(), ReferenceKey::Super)[0].rows[0].title.contains("Overview")
+        );
+        assert!(groups(&d, "zzzz", Held::default(), ReferenceKey::Super).is_empty());
     }
 
     #[test]
     fn search_matches_keys_and_modifier_names() {
         let d = desktop();
         let titles = |q: &str| -> Vec<String> {
-            groups(&d, q, Held::default()).into_iter().flat_map(|g| g.rows).map(|e| e.title).collect()
+            groups(&d, q, Held::default(), ReferenceKey::Super)
+                .into_iter()
+                .flat_map(|g| g.rows)
+                .map(|e| e.title)
+                .collect()
         };
         assert!(titles("❖Space").contains(&"Command Palette".to_owned()));
         assert!(titles("ctrl").contains(&"Desks Overview".to_owned()));
@@ -619,20 +636,32 @@ mod tests {
     #[test]
     fn modifiers_narrow_to_what_they_start_and_super_alone_doesnt() {
         let d = desktop();
-        let count = |h: Held| groups(&d, "", h).iter().map(|g| g.rows.len()).sum::<usize>();
+        let count = |h: Held| groups(&d, "", h, ReferenceKey::Super).iter().map(|g| g.rows.len()).sum::<usize>();
         assert_eq!(count(Held::default()), d.len());
         assert_eq!(count(Held { logo: true, ..Default::default() }), d.len());
         assert_eq!(count(Held { logo: true, shift: true, ..Default::default() }), 1);
         assert_eq!(count(Held { logo: true, ctrl: true, ..Default::default() }), 1);
         assert_eq!(count(Held { logo: true, alt: true, ..Default::default() }), 0);
         // Typing wins.
-        let typing = groups(&d, "palette", Held { shift: true, ..Default::default() });
+        let typing = groups(&d, "palette", Held { shift: true, ..Default::default() }, ReferenceKey::Super);
         assert_eq!(typing[0].rows[0].title, "Command Palette");
     }
 
     #[test]
+    fn whichever_modifier_holds_it_open_doesnt_narrow_it() {
+        let d = desktop();
+        let count = |h: Held, k| groups(&d, "", h, k).iter().map(|g| g.rows.len()).sum::<usize>();
+        let ctrl = Held { ctrl: true, ..Default::default() };
+        assert_eq!(count(ctrl, ReferenceKey::Ctrl), d.len(), "⌃ holds it open");
+        assert_eq!(count(ctrl, ReferenceKey::Super), 1, "⌃ is an extra here");
+        let logo = Held { logo: true, ..Default::default() };
+        assert_eq!(count(logo, ReferenceKey::Off), 4, "pinned, ❖ narrows to what ❖ starts");
+    }
+
+    #[test]
     fn headings_keep_aizomes_order() {
-        let headings: Vec<String> = groups(&desktop(), "", Held::default()).into_iter().map(|g| g.category).collect();
+        let headings: Vec<String> =
+            groups(&desktop(), "", Held::default(), ReferenceKey::Super).into_iter().map(|g| g.category).collect();
         assert_eq!(headings, ["Find & Launch", "Windows", "Desks", "Capture", "Hardware Keys"]);
     }
 

@@ -16,6 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use aizome_config::ReferenceKey;
 use aizome_config::{KeyboardProfile, Settings, key_options};
 use aizome_ipc::KeyboardInfo;
 use aizome_kit::prelude::*;
@@ -133,7 +134,8 @@ pub enum Msg {
     MoveUp(usize),
     Switch(usize),
     Delay(f64),
-    ReferenceHold(bool),
+    ReferenceHoldKey(usize),
+    ReferenceDoubleKey(usize),
     ReferenceDelay(f64),
     Rate(f64),
     Trial(String),
@@ -482,12 +484,23 @@ impl Keyboard {
         let defaults = keys::effective(&BTreeMap::new());
         let desks = s.desks_or_default().len();
         let hold = s.keys.reference_hold_ms;
+        let hold_key = s.keys.hold_modifier();
+        let double_key = s.keys.double_modifier();
+        let picker = |key: ReferenceKey, msg: fn(usize) -> Msg| {
+            let chosen = ReferenceKey::ALL.iter().position(|k| *k == key).unwrap_or(1);
+            dropdown(["Off", "❖ Super", "⌃ Control", "⌥ Alt", "⇧ Shift"].map(str::to_owned), chosen)
+                .on_select(msg)
+                .min_width(160.0)
+        };
         let mut reference = vec![
-            form::row("Hold ❖ to see shortcuts", toggle(hold > 0).on_toggle(Msg::ReferenceHold))
+            form::row("Hold to show", picker(hold_key, Msg::ReferenceHoldKey))
                 .entry("reference-hold")
-                .help("Hold ❖ alone and the keyboard reference shows what the app and Aizome's keys do."),
+                .help("Held by itself, it shows what the app and Aizome's keys do, until it's let go."),
+            form::row("Double-press to show", picker(double_key, Msg::ReferenceDoubleKey))
+                .entry("reference-double")
+                .help("Pressed twice by itself, it shows them to stay, until Escape. Apps still hear the key."),
         ];
-        if hold > 0 {
+        if hold_key != ReferenceKey::Off {
             reference.push(
                 form::row(
                     "Delay",
@@ -955,7 +968,12 @@ impl Pane for Keyboard {
             ]),
             SettingEntry::new("compose", "Compose key").keywords(&["accents", "special characters", "multi key"]),
             SettingEntry::new("numlock", "Num Lock on at start").keywords(&["numpad", "keypad"]),
-            SettingEntry::new("reference-hold", "Hold ❖ to see shortcuts").keywords(&[
+            SettingEntry::new("reference-double", "Double-press to see shortcuts").keywords(&[
+                "keyboard reference",
+                "double tap",
+                "shortcuts",
+            ]),
+            SettingEntry::new("reference-hold", "Hold to see shortcuts").keywords(&[
                 "keyboard reference",
                 "keycue",
                 "cheat sheet",
@@ -997,7 +1015,11 @@ impl Pane for Keyboard {
     }
 
     fn focus_entry(&mut self, entry: &str, cx: &mut PaneCx<Msg>) {
-        self.tab = if entry.starts_with("shortcut") || entry.starts_with("reference") || entry == "commands" { Tab::Shortcuts } else { Tab::Typing };
+        self.tab = if entry.starts_with("shortcut") || entry.starts_with("reference") || entry == "commands" {
+            Tab::Shortcuts
+        } else {
+            Tab::Typing
+        };
         // `keyboard.setup`: the optional keyboard setup sheet,
         // with `--keyboard` naming it.
         if entry != "setup" {
@@ -1082,7 +1104,15 @@ impl Pane for Keyboard {
                 let k = &mut s.input.keyboard;
                 k.options = replace_options(&k.options, |o| o.starts_with("grp:"), SWITCH.get(i).and_then(|c| c.1));
             }),
-            Msg::ReferenceHold(on) => cx.change(|s| s.keys.reference_hold_ms = if on { 600 } else { 0 }),
+            Msg::ReferenceHoldKey(i) => cx.change(|s| {
+                s.keys.reference_hold_key = ReferenceKey::ALL[i.min(4)].name().to_owned();
+                if s.keys.reference_hold_ms == 0 {
+                    s.keys.reference_hold_ms = 600;
+                }
+            }),
+            Msg::ReferenceDoubleKey(i) => {
+                cx.change(|s| s.keys.reference_double_key = ReferenceKey::ALL[i.min(4)].name().to_owned())
+            }
             Msg::ReferenceDelay(v) => {
                 cx.change(|s| s.keys.reference_hold_ms = ((v / 50.0).round() * 50.0).clamp(150.0, 2000.0) as u32)
             }

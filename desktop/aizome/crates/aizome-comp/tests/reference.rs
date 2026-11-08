@@ -352,3 +352,77 @@ fn the_real_shell_shows_it_while_super_is_held() {
     wait("the palette", || shell_state(&c, &shell).is_some_and(|s| s["palette"] == ""));
     assert_eq!(open(&c), Some(serde_json::Value::Null));
 }
+
+#[test]
+fn a_double_press_shows_it_to_stay_and_closes_it_again() {
+    let c = start();
+    let _a = app(&c);
+    let mut events = listen(&c);
+    tap(&c, "super");
+    tap(&c, "super");
+    assert_eq!(next(&mut events).as_deref(), Some("keyboard-reference"));
+    // One press isn't.
+    tap(&c, "super");
+    none_yet(&mut events);
+    // Nor two with something between.
+    tap(&c, "super");
+    tap(&c, "a");
+    tap(&c, "super");
+    none_yet(&mut events);
+}
+
+#[test]
+fn a_held_second_press_is_a_hold() {
+    let c = start();
+    let _a = app(&c);
+    let mut events = listen(&c);
+    tap(&c, "super");
+    key(&c, "super", true);
+    assert_eq!(next(&mut events).as_deref(), Some("keyboard-reference-show"));
+    key(&c, "super", false);
+    assert_eq!(next(&mut events).as_deref(), Some("keyboard-reference-hide"));
+    none_yet(&mut events);
+}
+
+#[test]
+fn each_gesture_has_the_modifier_chosen_for_it() {
+    let settings = "[input.keyboard]\noptions = \"\"\n[keys]\nreference_hold_ms = 150\nreference_hold_key = \"ctrl\"\nreference_double_key = \"shift\"\n";
+    let c = Compositor::start(Options { settings, ..Default::default() });
+    let _a = app(&c);
+    let mut events = listen(&c);
+    // ❖ does neither now.
+    key(&c, "super", true);
+    none_yet(&mut events);
+    key(&c, "super", false);
+    tap(&c, "super");
+    tap(&c, "super");
+    none_yet(&mut events);
+    // ⌃ held.
+    key(&c, "ctrl", true);
+    assert_eq!(next(&mut events).as_deref(), Some("keyboard-reference-show"));
+    key(&c, "ctrl", false);
+    assert_eq!(next(&mut events).as_deref(), Some("keyboard-reference-hide"));
+    // ⇧ twice.
+    tap(&c, "shift");
+    tap(&c, "shift");
+    assert_eq!(next(&mut events).as_deref(), Some("keyboard-reference"));
+    // ⌃ with a key is an ordinary shortcut.
+    key(&c, "ctrl", true);
+    tap(&c, "c");
+    none_yet(&mut events);
+    key(&c, "ctrl", false);
+}
+
+#[test]
+fn off_is_off() {
+    let settings = "[input.keyboard]\noptions = \"\"\n[keys]\nreference_hold_key = \"off\"\nreference_double_key = \"off\"\nreference_hold_ms = 150\n";
+    let c = Compositor::start(Options { settings, ..Default::default() });
+    let _a = app(&c);
+    let mut events = listen(&c);
+    key(&c, "super", true);
+    none_yet(&mut events);
+    key(&c, "super", false);
+    tap(&c, "super");
+    tap(&c, "super");
+    none_yet(&mut events);
+}
