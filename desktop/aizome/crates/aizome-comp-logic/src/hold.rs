@@ -2,7 +2,9 @@
 //! twice by itself shows it to stay. Which modifier for each is in the
 //! settings; ❖ for both unless they say otherwise.
 //!
-//! The compositor is the only one that sees ❖ pressed with nothing else,
+//! The compositor is the only one that sees a modifier pressed with nothing
+//! else (a client hears it only with keyboard focus, and no key says when
+//! a chord is over),
 //! so the trigger is here; the reference itself is the shell's. Every key
 //! goes on exactly as it would have: this watches the seat's own view of
 //! the keyboard (the XKB meaning of a key, whichever keyboard typed it) and
@@ -37,11 +39,12 @@ const DOUBLE_WINDOW: Duration = Duration::from_millis(300);
 pub enum Phase {
     #[default]
     Idle,
-    /// ❖ is down alone, and the delay is running.
+    /// The modifier is down alone, and the delay is running.
     Pending,
-    /// The delay ran out with ❖ still alone.
+    /// The delay ran out with the modifier still alone.
     Visible,
-    /// ❖ is part of something else: nothing shows until it's let go.
+    /// The modifier is part of something else: nothing shows until it's
+    /// let go.
     Spoiled,
 }
 
@@ -91,7 +94,8 @@ impl Machine {
             }
             Phase::Idle => (Phase::Idle, Effect::Nothing),
             Phase::Pending if released => (Phase::Idle, Effect::Disarm),
-            // A second ❖ (on another keyboard) is still ❖ alone.
+            // The same modifier again (the other side, another keyboard) is
+            // still that modifier alone.
             Phase::Pending if k.pressed && !k.is_trigger => (Phase::Spoiled, Effect::Disarm),
             Phase::Pending => (Phase::Pending, Effect::Nothing),
             Phase::Visible if released => (Phase::Idle, Effect::Hide),
@@ -114,7 +118,7 @@ impl Machine {
     }
 
     /// Something ended it (the lock, a reload, a keyboard unplugged, the
-    /// reference closed by its own keys). ❖ may still be down: it has to
+    /// reference closed by its own keys). The modifier may still be down: it has to
     /// be let go before another hold.
     pub fn cancel(&mut self) -> Effect {
         match self.phase {
@@ -195,6 +199,8 @@ pub struct Hold {
     told: Option<Mods>,
 }
 
+/// Carries out what the state machine decided: the timer, and telling the
+/// shell. The machine itself touches nothing, so its tests need no compositor.
 fn apply(st: &mut State, effect: Effect) {
     let binding = |st: &mut State, action: &str| {
         st.az.ipc.emit(&Event::Binding { action: action.into(), pointer: None, output: None });
@@ -224,6 +230,7 @@ fn apply(st: &mut State, effect: Effect) {
     }
 }
 
+/// Stops the delay, if it's running.
 fn disarm(st: &mut State) {
     if let Some(t) = st.lg.m().hold.timer.take() {
         st.cancel_timer(t);
@@ -321,7 +328,8 @@ pub fn decide(st: &mut State, ev: &KeyEvent<'_>) -> Option<KeyDecision> {
     let h = st.lg.r();
     let waited = h.hold.shown_at.is_none_or(|t| t.elapsed() >= MAP_WAIT);
     if h.hold.mapped || waited {
-        // It closed (Escape), or never came: ❖ goes back to being ❖.
+        // It closed (Escape), or never came: the modifier goes back to
+        // being only that.
         cancel(st);
         return None;
     }
@@ -353,8 +361,8 @@ pub fn cancel(st: &mut State) {
     apply(st, effect);
 }
 
-/// A button went down: ❖ is part of a click (❖-right-click). The reference,
-/// once up, is left alone.
+/// A button went down: the modifier is part of a click (❖-right-click), so
+/// no gesture is under way. The reference, once up, is left alone.
 pub fn pointer_pressed(st: &mut State) {
     st.lg.m().hold.double.cancel();
     if st.lg.r().hold.machine.phase == Phase::Pending {

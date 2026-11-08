@@ -17,6 +17,8 @@ fn is_a_shortcut(c: &Chord) -> bool {
     c.mods.ctrl || c.mods.alt || c.mods.logo || (keysyms::KEY_F1..=keysyms::KEY_F35).contains(&raw)
 }
 
+/// Whether the core keeps this chord for itself: it decides those keys
+/// before the logic is asked, so a shortcut on one could never fire.
 fn is_core_key(c: &Chord) -> bool {
     core_key_bindings().iter().any(|b| {
         (b.ctrl, b.alt, b.shift, b.logo) == (c.mods.ctrl, c.mods.alt, c.mods.shift, c.mods.logo)
@@ -24,6 +26,8 @@ fn is_core_key(c: &Chord) -> bool {
     })
 }
 
+/// A held shortcut's chord. The core stores its trigger as written, since
+/// parsing chords is the logic's, and the logic can be reloaded under it.
 fn chord_of(g: &GlobalBinding) -> Option<Chord> {
     parse_chord(&g.shortcut.trigger)
 }

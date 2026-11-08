@@ -24,6 +24,7 @@ pub struct KeyCommand {
 }
 
 impl KeyCommand {
+    /// A command, enabled, with its stable id, heading, title and key.
     pub fn new(
         id: impl Into<String>,
         category: impl Into<String>,
@@ -33,6 +34,7 @@ impl KeyCommand {
         KeyCommand { id: id.into(), title: title.into(), category: category.into(), shortcut, enabled: true }
     }
 
+    /// Whether it would do anything now. Disabled, it stays listed, greyed.
     pub fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
         self
@@ -49,22 +51,27 @@ pub struct KeyHint {
     pub shortcut: Shortcut,
 }
 
+/// A key with no modifiers.
 fn plain(key: K) -> Shortcut {
     Shortcut { key, command: false, shift: false, alt: false, ctrl: false }
 }
 
+/// ❖ and a key.
 fn cmd(key: K) -> Shortcut {
     Shortcut { command: true, ..plain(key) }
 }
 
+/// ⌥ and a key.
 fn alt(key: K) -> Shortcut {
     Shortcut { alt: true, ..plain(key) }
 }
 
+/// ⇧ and a key.
 fn shift(key: K) -> Shortcut {
     Shortcut { shift: true, ..plain(key) }
 }
 
+/// One key's description.
 fn hint(id: &'static str, area: &'static str, title: &'static str, shortcut: Shortcut) -> KeyHint {
     KeyHint { id, area, title, shortcut }
 }
@@ -81,6 +88,8 @@ fn caret(area: &'static str) -> Vec<KeyHint> {
     ]
 }
 
+/// The keys that delete more than a character, in anything that can be
+/// edited.
 fn deleting(area: &'static str) -> Vec<KeyHint> {
     vec![
         hint("delete-word-back", area, "Delete Previous Word", alt(K::Backspace)),
@@ -164,6 +173,7 @@ pub fn tree(multi: bool, activates: bool) -> Vec<KeyHint> {
     v
 }
 
+/// A slider that can be moved.
 pub fn slider() -> Vec<KeyHint> {
     const A: &str = "Slider";
     vec![
@@ -176,16 +186,20 @@ pub fn slider() -> Vec<KeyHint> {
     ]
 }
 
+/// A stepper that can be changed. Left and Right do the same as Down and
+/// Up; only the pair people reach for is listed.
 pub fn stepper() -> Vec<KeyHint> {
     const A: &str = "Stepper";
     vec![hint("up", A, "Increase", plain(K::Up)), hint("down", A, "Decrease", plain(K::Down))]
 }
 
+/// A segmented control.
 pub fn segmented() -> Vec<KeyHint> {
     const A: &str = "Choice";
     vec![hint("previous", A, "Previous Choice", plain(K::Left)), hint("next", A, "Next Choice", plain(K::Right))]
 }
 
+/// A pop-up button, while closed: once open, the menu has the keys.
 pub fn dropdown() -> Vec<KeyHint> {
     const A: &str = "Pop-up Menu";
     vec![

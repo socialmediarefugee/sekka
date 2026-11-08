@@ -105,6 +105,7 @@ impl Held {
         *self != Held::default() && *self != Held::only(holding)
     }
 
+    /// Whether a shortcut uses everything that's held.
     fn starts(&self, t: &proto::Shortcut) -> bool {
         (!self.ctrl || t.ctrl) && (!self.alt || t.alt) && (!self.shift || t.shift) && (!self.logo || t.command)
     }
@@ -117,8 +118,11 @@ pub struct Group {
     pub rows: Vec<Entry>,
 }
 
+/// The heading apps' global shortcuts go under.
 const GLOBAL: &str = "Global Shortcuts from Apps";
 
+/// Aizome's headings, in the order they're listed. An app's headings are its
+/// menus' own, in their order.
 const CATEGORIES: [&str; 9] =
     ["Find & Launch", "Windows", "Tabs", "Desks", "Capture", "Session", "Hardware Keys", GLOBAL, "Other"];
 
@@ -268,10 +272,12 @@ fn canonical(key: &str) -> String {
     }
 }
 
+/// Whether two shortcuts are the same keys, however each owner spells them.
 fn same_keys(a: &proto::Shortcut, b: &proto::Shortcut) -> bool {
     (a.ctrl, a.alt, a.shift, a.command) == (b.ctrl, b.alt, b.shift, b.command) && canonical(&a.key) == canonical(&b.key)
 }
 
+/// Text an app sent, as it may be shown: no control characters, and bounded.
 fn cut(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(MAX_TEXT).collect()
 }

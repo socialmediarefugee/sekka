@@ -1,10 +1,12 @@
-//! The keyboard reference: hold ❖ and see what the keyboard can do. Two
+//! The keyboard reference: hold a modifier (❖, unless the settings choose
+//! another) and see what the keyboard can do. Two
 //! lists, the focused app's shortcuts and Aizome's. It only shows: a row
 //! does nothing when clicked, and every key still belongs to its owner.
 //!
 //! The compositor watches for the hold and says `keyboard-reference-show`
 //! and `-hide`; the `keyboard-reference` action opens it to stay, until
-//! Escape. Typing while it's held keeps it open too.
+//! Escape, as does pressing the modifier chosen for that twice. Typing
+//! while it's held keeps it open too.
 
 pub mod catalog;
 pub mod view;
@@ -25,17 +27,18 @@ pub const NAMESPACE: &str = "aizome-keyboard-reference";
 /// The search field's id.
 const QUERY_FIELD: &str = "reference-query";
 
-/// What has the keys while ❖ is down.
+/// What has the keys while the modifier holding it open is down.
 pub const KEYS: &str = "reference-keys";
 
 /// The reference while it shows.
 #[derive(Clone, Debug)]
 pub struct ReferenceState {
     pub window: WindowKey,
-    /// It stays when ❖ is let go.
+    /// It stays when the modifier is let go.
     pub pinned: bool,
     pub query: String,
-    /// The search field has the keys (❖ is down otherwise, or was).
+    /// The search field has the keys. Until then a modifier is holding the
+    /// reference open, and what's typed comes to [`KEYS`].
     pub field_has_keys: bool,
     pub held: Held,
     pub catalog: Catalog,
@@ -46,7 +49,8 @@ pub struct ReferenceState {
 #[derive(Clone, Debug)]
 pub enum ReferenceEvent {
     Ui(ReferenceMsg),
-    /// A key typed with ❖ held: it starts a search, and the reference stays.
+    /// A key typed with the modifier held: it starts a search, and the
+    /// reference stays.
     Type(String),
     Close,
 }
@@ -125,11 +129,12 @@ impl Shell {
             catalog: self.reference_catalog(),
             size,
         });
-        // With ❖ down the field stays out of it: ❖A would select its text,
+        // With a modifier down the field stays out of it: ❖A would select its text,
         // and the keys are a search being started.
         cx.focus(if pinned { QUERY_FIELD } else { KEYS });
     }
 
+    /// Takes it down; the keyboard goes back to what had it.
     pub fn close_reference(&mut self, cx: &mut Cx<Msg>) {
         if let Some(r) = self.reference.take() {
             cx.close_window(r.window);
@@ -144,6 +149,7 @@ impl Shell {
         }
     }
 
+    /// What it heard from its elements and keys.
     pub fn reference_event(&mut self, e: ReferenceEvent, cx: &mut Cx<Msg>) {
         match e {
             ReferenceEvent::Close => self.close_reference(cx),

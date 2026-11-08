@@ -12,7 +12,10 @@ use crate::look;
 use crate::widgets::drawn::{around, drawn};
 use crate::widgets::field::field;
 
+/// The hard shadow, right and below, inside the surface.
 pub const SHADOW: f64 = 3.0;
+// Heights, in points: the search row, the hints along the bottom, a list's
+// title, a category's heading, a row and a keycap.
 const QUERY: f64 = 52.0;
 const FOOTER: f64 = 34.0;
 const COLUMN_HEAD: f64 = 44.0;
@@ -51,6 +54,7 @@ pub fn size(display: Size) -> Size {
     Size::new(w + SHADOW, h + SHADOW)
 }
 
+/// A sentence in a list: what it can't say, or why it's empty.
 fn note(text: String) -> Element<ReferenceMsg> {
     let label = text.clone();
     drawn(0.0, 40.0, text.clone(), move |cx| {
@@ -64,6 +68,7 @@ fn note(text: String) -> Element<ReferenceMsg> {
     .into()
 }
 
+/// A list's title: the app's name, or Aizome.
 fn column_head(title: String) -> Element<ReferenceMsg> {
     let label = title.clone();
     drawn(0.0, COLUMN_HEAD, title.clone(), move |cx| {
@@ -75,6 +80,7 @@ fn column_head(title: String) -> Element<ReferenceMsg> {
     .into()
 }
 
+/// A category's heading, in Aizome's mono capitals.
 fn heading(category: String) -> Element<ReferenceMsg> {
     let label = category.clone();
     let upper = category.to_uppercase();
@@ -88,6 +94,8 @@ fn heading(category: String) -> Element<ReferenceMsg> {
     .into()
 }
 
+/// The words after a title, when where it applies needs saying. A disabled
+/// row is only dimmed, and a focused widget's says so by its heading.
 fn availability_note(a: Availability) -> Option<&'static str> {
     match a {
         Availability::Available | Availability::Disabled | Availability::Focused => None,
@@ -96,6 +104,8 @@ fn availability_note(a: Availability) -> Option<&'static str> {
     }
 }
 
+/// A shortcut: its action at the left and its keycaps at the right. It has
+/// no click: the reference only shows.
 fn entry_row(e: &Entry) -> Element<ReferenceMsg> {
     let (title, availability) = (e.title.clone(), e.availability);
     let caps = keycaps(&e.trigger);
@@ -133,6 +143,7 @@ fn entry_row(e: &Entry) -> Element<ReferenceMsg> {
     .into()
 }
 
+/// One list, under its title.
 fn side(title: String, note_text: Option<String>, groups: &[Group], query: &str) -> Element<ReferenceMsg> {
     let mut items = vec![column_head(title)];
     items.extend(note_text.map(note));

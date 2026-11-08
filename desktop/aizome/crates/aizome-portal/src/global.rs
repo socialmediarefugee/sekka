@@ -31,10 +31,12 @@ pub struct Ask {
     pub shortcuts: Vec<GlobalShortcut>,
 }
 
+/// A string option; none if it's missing or isn't a string.
 fn text(options: &Options, key: &str) -> Option<String> {
     options.get(key).and_then(|v| v.try_clone().ok()).and_then(|v| String::try_from(v).ok())
 }
 
+/// An app's text as it may be shown: no control characters, and bounded.
 fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(MAX_TEXT).collect()
 }
@@ -80,6 +82,7 @@ pub fn trigger_label(trigger: &str) -> String {
     s
 }
 
+/// A string as a bus value.
 fn owned(s: String) -> OwnedValue {
     OwnedValue::try_from(Value::new(s)).expect("a string has no file descriptors")
 }
@@ -97,6 +100,7 @@ fn to_bus(shortcuts: &[GlobalShortcut]) -> Vec<(String, Options)> {
         .collect()
 }
 
+/// The `results` of `BindShortcuts` and `ListShortcuts`.
 fn results(shortcuts: &[GlobalShortcut]) -> Options {
     let list = to_bus(shortcuts);
     let mut o = Options::new();
@@ -111,6 +115,8 @@ struct Session {
     shortcuts: Vec<GlobalShortcut>,
 }
 
+/// Every open session, by its handle: the bus's threads and the
+/// compositor's link share them.
 type Sessions = Arc<Mutex<HashMap<String, Session>>>;
 
 /// A change for the compositor, and where its answer goes.
@@ -153,6 +159,7 @@ fn compositor_link(rx: Receiver<ToCompositor>, fired: Sender<Fired>, sessions: S
     }
 }
 
+/// With no compositor to ask, nothing was accepted: whoever waits hears so.
 fn answer_none(c: ToCompositor) {
     if let Some(a) = c.answer {
         let _ = a.send_blocking(Vec::new());
@@ -191,7 +198,9 @@ fn serve_link(events: &mut aizome_ipc::Events, rx: &Receiver<ToCompositor>, fire
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => return false,
             }
         }
-        // A whole event may wait in the reader's buffer, which poll can't see.
+        // The thread both sends requests and waits for events, so it waits
+        // with a short poll rather than in a read. A whole event may wait
+        // in the reader's buffer, which poll can't see.
         if !events.buffered() {
             let mut fd = libc::pollfd { fd: events.stream().as_raw_fd(), events: libc::POLLIN, revents: 0 };
             let ready = unsafe { libc::poll(&mut fd, 1, 50) };
@@ -241,12 +250,16 @@ impl GlobalShortcuts {
         (GlobalShortcuts { launch, sessions, to_compositor: Mutex::new(tx) }, FiredReceiver(fired_rx))
     }
 
+    /// Sends a change to the compositor's thread.
     fn tell(&self, c: ToCompositor) {
         if let Err(e) = self.to_compositor.lock().unwrap().send(c) {
             log::warn!("the compositor's link has gone: {e}");
         }
     }
 
+    /// Puts the question to the person, in a process of its own (a dialog that
+    /// fails takes nothing with it), until it's answered or the frontend closes
+    /// the request. The person's answer, or the response code to end with.
     async fn asked(&self, server: &ObjectServer, handle: &OwnedObjectPath, ask: Ask) -> Result<bool, u32> {
         let cancel = Cancel::default();
         if let Err(e) = server.at(handle, RequestHandle { cancel: cancel.clone() }).await {
@@ -297,6 +310,7 @@ impl FiredReceiver {
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.GlobalShortcuts")]
 impl GlobalShortcuts {
+    /// A session is the app's until it's closed: nothing is bound yet.
     async fn create_session(
         &self,
         _handle: OwnedObjectPath,
@@ -319,6 +333,8 @@ impl GlobalShortcuts {
         (SUCCESS, Options::new())
     }
 
+    /// Asks the person, then the compositor, and answers with what was
+    /// really bound: the compositor may refuse some of what was allowed.
     #[allow(clippy::too_many_arguments)]
     async fn bind_shortcuts(
         &self,
@@ -353,6 +369,7 @@ impl GlobalShortcuts {
         (SUCCESS, results(&accepted))
     }
 
+    /// What this session holds now, as accepted.
     async fn list_shortcuts(&self, _handle: OwnedObjectPath, session_handle: OwnedObjectPath) -> (u32, Options) {
         match self.sessions.lock().unwrap().get(session_handle.as_str()) {
             Some(s) => (SUCCESS, results(&s.shortcuts)),
@@ -382,6 +399,8 @@ struct SessionHandle {
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Session")]
 impl SessionHandle {
+    /// The app is done, or gone (the frontend closes a session whose app has
+    /// left the bus).
     async fn close(&self, #[zbus(object_server)] server: &ObjectServer) {
         let gone = self.sessions.lock().unwrap().remove(&self.path);
         if let Some(s) = gone {

@@ -13,6 +13,8 @@ pub enum Msg {
     Answer(bool),
 }
 
+/// The window, and the answer once it's been given. Closing it without
+/// answering is a no: `allowed` starts false.
 pub struct Consent {
     pub ask: Ask,
     pub allowed: bool,
@@ -20,6 +22,7 @@ pub struct Consent {
 }
 
 impl Consent {
+    /// The question, not yet answered.
     pub fn new(ask: Ask) -> Consent {
         Consent { ask, allowed: false, window: None }
     }
