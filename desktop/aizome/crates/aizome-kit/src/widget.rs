@@ -200,6 +200,12 @@ pub trait Widget: std::any::Any {
     /// Its kind, for identity among unkeyed siblings and for debugging.
     fn name(&self) -> &'static str;
 
+    /// What keys do while this widget has the focus, as it's built now:
+    /// what the keyboard reference lists. Say only what `event` does.
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        Vec::new()
+    }
+
     /// Choose a size within `bc` and place the children. The default
     /// stacks the children at the top left and takes the largest of them.
     fn layout(&mut self, cx: &mut LayoutCx, bc: Constraints) -> Size {

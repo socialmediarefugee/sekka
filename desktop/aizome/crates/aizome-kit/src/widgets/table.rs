@@ -396,6 +396,10 @@ impl TableWidget {
 }
 
 impl Widget for TableWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        crate::keyhelp::rows("Table", self.multi, self.on_activate.is_some())
+    }
+
     fn name(&self) -> &'static str {
         "table"
     }
@@ -981,6 +985,10 @@ fn tree_row<Msg>(it: &TreeItem) -> Element<Msg> {
 }
 
 impl Widget for TreeWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        crate::keyhelp::tree(self.multi, self.on_activate.is_some())
+    }
+
     fn name(&self) -> &'static str {
         "tree"
     }

@@ -786,6 +786,10 @@ impl ListWidget {
 }
 
 impl Widget for ListWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        crate::keyhelp::rows("List", self.multi, self.on_activate.is_some())
+    }
+
     fn name(&self) -> &'static str {
         "list"
     }

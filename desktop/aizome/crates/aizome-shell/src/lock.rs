@@ -312,6 +312,7 @@ impl Shell {
         // Menus, panels and the palette go, and a drag of the Deskbar's
         // edge or grip ends where it began.
         self.close_palette(cx);
+        self.close_reference(cx);
         self.close_panel(cx);
         self.end_deskbar_drags(cx);
         for s in self.screens.clone() {

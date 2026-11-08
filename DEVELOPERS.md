@@ -1611,6 +1611,30 @@ of the instance. The UI tests check that reveal requests select the files,
 one window to a folder, and that the last window takes the token. These are
 component checks, not browser or ISO qualification.
 
+### Keyboard reference
+
+Holding ❖ alone shows the focused app's shortcuts beside Aizome's; the design
+and its coverage table are in [`desktop/aizome/docs/shell.md`](desktop/aizome/docs/shell.md#keyboard-reference).
+The feature adds to `aizome-ipc` and to the logic's interface with the core, so
+installing it needs a new login, not a reload. The compositor's headless tests
+inherit `XKB_DEFAULT_OPTIONS`: a session swapping Alt and Super makes `keys`
+hang, so clear it for them. Component checks, from `nix develop .#aizome`:
+
+```sh
+cargo test --locked --manifest-path desktop/aizome/Cargo.toml -p aizome-comp-logic -p aizome-kit -p aizome-shell -p aizome-portal
+XKB_DEFAULT_OPTIONS= cargo test --locked --manifest-path desktop/aizome/Cargo.toml -p aizome-comp --test keys --test reference --test global_shortcuts
+cargo build --locked --manifest-path desktop/aizome/Cargo.toml -p aizome-shell -p aizome-portal
+AIZOME_REFERENCE_TEST_SHELL=$PWD/desktop/aizome/target/debug/aizome-shell XKB_DEFAULT_OPTIONS= \
+  cargo test --locked --manifest-path desktop/aizome/Cargo.toml -p aizome-comp --test reference -- --ignored
+AIZOME_PORTAL_TEST_BIN=$PWD/desktop/aizome/target/debug/aizome-portal \
+  cargo test --locked --manifest-path desktop/aizome/Cargo.toml -p aizome-comp --test portal -- --ignored a_global
+```
+
+The last runs a private bus, the real portal and its question, and a headless
+compositor, but calls the backend directly: a sandboxed app going through
+`xdg-desktop-portal` hasn't been tried. None of these is a VM, ISO or
+physical-keyboard check.
+
 ### Sukumo
 
 Sukumo, Aizome's toolkit, is in `desktop/aizome/sukumo`: the Wayland engine

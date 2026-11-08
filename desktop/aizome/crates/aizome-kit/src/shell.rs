@@ -30,6 +30,8 @@ pub(crate) struct ShellLink {
     rx: Receiver<proto::ShellMessage>,
     /// Cleared when the shell hangs up.
     alive: Arc<AtomicBool>,
+    /// What it was last told keys do beyond the menus.
+    key_help_sent: Option<u64>,
 }
 
 impl ShellLink {
@@ -68,7 +70,7 @@ impl ShellLink {
             flag.store(false, Ordering::Release);
             wake();
         })?;
-        Ok(ShellLink { sender, rx, alive })
+        Ok(ShellLink { sender, rx, alive, key_help_sent: None })
     }
 
     /// The shell is still there.
@@ -83,6 +85,18 @@ impl ShellLink {
     pub fn send_menus(&mut self, menus: Vec<proto::Menu>) {
         if let Err(e) = self.sender.send(&proto::AppMessage::Menus { menus }) {
             log::warn!("the shell: {e}");
+        }
+    }
+
+    /// Tell it what keys do beyond the menus, if that's news: an app with
+    /// nothing to say sends nothing.
+    pub fn send_key_help(&mut self, help: proto::AppMessage) {
+        let empty = matches!(&help, proto::AppMessage::KeyHelp { commands, focused }
+            if commands.is_empty() && focused.is_empty());
+        let h = hash_of(&proto::encode(&help));
+        if self.key_help_sent.map_or(!empty, |sent| sent != h) {
+            self.key_help_sent = Some(h);
+            self.send(&help);
         }
     }
 
@@ -246,6 +260,27 @@ pub(crate) fn published(core: &Core) -> Vec<proto::Menu> {
             proto::Menu { id: menu_id(&path), title: m.title.clone(), items: items(&m, &path) }
         })
         .collect()
+}
+
+fn key_help_item(id: String, title: String, category: String, s: &Shortcut, enabled: bool) -> proto::KeyHelp {
+    proto::KeyHelp { id, title, category, shortcut: shortcut(s), enabled }
+}
+
+/// What the reference is told beyond the menus.
+pub(crate) fn key_help(core: &Core) -> proto::AppMessage {
+    let commands = core
+        .key_commands
+        .iter()
+        .map(|c| key_help_item(c.id.clone(), c.title.clone(), c.category.clone(), &c.shortcut, c.enabled))
+        .collect();
+    let focused = core
+        .focus_help
+        .iter()
+        .map(|h| {
+            key_help_item(format!("{}/{}", h.area, h.id), h.title.to_owned(), h.area.to_owned(), &h.shortcut, true)
+        })
+        .collect();
+    proto::AppMessage::KeyHelp { commands, focused }
 }
 
 /// The action with the shell's id `id`.

@@ -5,7 +5,7 @@
 //! app (❖C, ❖V, ❖Q… belong to apps). Terminal Close/Quit are contextual:
 //! their fallback menus promise window actions, not terminal control bytes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use smithay::input::keyboard::{Keysym, ModifiersState, keysyms};
 
@@ -125,6 +125,51 @@ impl Action {
     }
 }
 
+impl Action {
+    /// The name [`Action::parse`] takes.
+    pub fn name(&self) -> String {
+        let plain = match self {
+            Action::GoToDesk(n) => return format!("go-to-desk-{n}"),
+            Action::TakeToDesk(n) => return format!("take-to-desk-{n}"),
+            Action::ChangeVt(n) => return format!("vt-{n}"),
+            Action::Spawn(argv) => return format!("spawn {}", argv.join(" ")),
+            Action::Shell(name) => return name.clone(),
+            Action::Switcher { reverse: false } => "switcher",
+            Action::Switcher { reverse: true } => "switcher-reverse",
+            Action::PrevDesk => "previous-desk",
+            Action::NextDesk => "next-desk",
+            Action::TakeToPrevDesk => "take-to-previous-desk",
+            Action::TakeToNextDesk => "take-to-next-desk",
+            Action::Overview => "overview",
+            Action::NextWindowOfApp => "next-window-of-app",
+            Action::HideApp => "hide-app",
+            Action::HideOthers => "hide-others",
+            Action::Minimise => "minimise",
+            Action::Fill => "fill",
+            Action::SplitLeft => "split-left",
+            Action::SplitRight => "split-right",
+            Action::StackWithBehind => "stack-with-behind",
+            Action::Unstack => "unstack",
+            Action::PrevTab => "previous-tab",
+            Action::NextTab => "next-tab",
+            Action::MoveTabLeft => "move-tab-left",
+            Action::MoveTabRight => "move-tab-right",
+            Action::WindowMenu => "window-menu",
+            Action::Fullscreen => "fullscreen",
+            Action::Terminal => "terminal",
+            Action::TerminalClose => "terminal-close",
+            Action::TerminalQuit => "terminal-quit",
+            Action::ScreenshotScreen => "screenshot-screen",
+            Action::ScreenshotArea => "screenshot-area",
+            Action::ScreenshotWindow => "screenshot-window",
+            Action::Reload => "reload",
+            Action::Quit => "quit",
+            Action::None => "none",
+        };
+        plain.to_owned()
+    }
+}
+
 /// Actions that belong to the shell: the compositor only reports them.
 pub const SHELL_ACTIONS: &[&str] = &[
     "palette",
@@ -149,6 +194,7 @@ pub const SHELL_ACTIONS: &[&str] = &[
     "previous",
     "stop",
     "app-menu",
+    "keyboard-reference",
     "calculator",
     "mail",
     "web",
@@ -330,11 +376,14 @@ const VT_CHORDS: [&str; 12] = [
 #[derive(Clone, Debug, Default)]
 pub struct Bindings {
     map: HashMap<Chord, Action>,
+    /// The chords `[keys.bindings]` set.
+    custom: HashSet<Chord>,
 }
 
 impl Bindings {
     pub fn new(overrides: &std::collections::BTreeMap<String, String>) -> Bindings {
         let mut map = HashMap::new();
+        let mut custom = HashSet::new();
         for (chord, action) in defaults() {
             if let (Some(c), Some(a)) = (parse_chord(chord), Action::parse(&action)) {
                 map.insert(c, a);
@@ -346,12 +395,59 @@ impl Bindings {
                     map.remove(&c);
                 }
                 (Some(c), Some(a)) => {
+                    custom.insert(c);
                     map.insert(c, a);
                 }
                 _ => tracing::warn!("ignoring the binding {chord} = {action}"),
             }
         }
-        Bindings { map }
+        Bindings { map, custom }
+    }
+
+    /// The table as it stands, in a stable order: what `key-bindings`
+    /// answers. The bindings stay here; this only describes them.
+    pub fn list(&self) -> Vec<aizome_comp_core::aizome_ipc::KeyBinding> {
+        use aizome_comp_core::aizome_ipc::{BindingContext, BindingOwner, KeyBinding};
+        let mut out: Vec<KeyBinding> = self
+            .map
+            .iter()
+            .map(|(chord, action)| {
+                let owner = match action {
+                    Action::Shell(_) => BindingOwner::Shell,
+                    Action::ChangeVt(_) => BindingOwner::Core,
+                    _ => BindingOwner::Compositor,
+                };
+                let bare_f10 = chord.mods == Mods::default() && chord.sym.raw() == keysyms::KEY_F10;
+                let context = match action {
+                    Action::TerminalClose | Action::TerminalQuit => Some(BindingContext::Terminal),
+                    Action::Shell(name) if name == "menu-bar" && bare_f10 => Some(BindingContext::AizomeApps),
+                    _ => None,
+                };
+                KeyBinding {
+                    ctrl: chord.mods.ctrl,
+                    alt: chord.mods.alt,
+                    shift: chord.mods.shift,
+                    logo: chord.mods.logo,
+                    key: smithay::input::keyboard::xkb::keysym_get_name(chord.sym),
+                    action: action.name(),
+                    owner,
+                    context,
+                    custom: self.custom.contains(chord),
+                    label: None,
+                    app_id: None,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            (&a.action, &a.key, a.ctrl, a.alt, a.shift, a.logo)
+                .cmp(&(&b.action, &b.key, b.ctrl, b.alt, b.shift, b.logo))
+        });
+        out
+    }
+
+    /// Whether a chord is the system's.
+    pub fn has(&self, chord: &Chord) -> bool {
+        self.map.contains_key(chord)
     }
 
     /// The action for modifiers and the key's keysyms (the unshifted latin
@@ -416,6 +512,43 @@ mod tests {
         assert_eq!(b.find(alt, &print), Some(&Action::Shell("record".into())));
         assert_eq!(b.find(Mods::default(), &print[..1]), Some(&Action::ScreenshotArea));
         assert_eq!(Action::parse("stop-recording"), Some(Action::Shell("stop-recording".into())));
+    }
+
+    #[test]
+    fn every_default_action_names_itself() {
+        for (chord, name) in defaults() {
+            let action = Action::parse(&name).unwrap_or_else(|| panic!("{chord} = {name}"));
+            assert_eq!(Action::parse(&action.name()), Some(action.clone()), "{chord} = {name}");
+        }
+    }
+
+    #[test]
+    fn the_list_is_the_table_in_force() {
+        use aizome_comp_core::aizome_ipc::{BindingContext, BindingOwner};
+        let defaults_only = Bindings::new(&Default::default());
+        let list = defaults_only.list();
+        assert_eq!(list.len(), defaults_only.map.len());
+        assert!(list.iter().all(|b| !b.custom));
+        let palette = list.iter().find(|b| b.action == "palette").unwrap();
+        assert!(palette.logo && !palette.ctrl && palette.key == "space");
+        assert_eq!(palette.owner, BindingOwner::Shell);
+        let close = list.iter().find(|b| b.action == "terminal-close").unwrap();
+        assert_eq!(close.context, Some(BindingContext::Terminal));
+        // Overridden, unbound and added chords show as they resolve.
+        let overrides = [
+            ("Super+Return".to_string(), "spawn kitty".to_string()),
+            ("Super+M".to_string(), "none".to_string()),
+            ("Ctrl+Super+K".to_string(), "keyboard-reference".to_string()),
+        ]
+        .into();
+        let list = Bindings::new(&overrides).list();
+        let term = list.iter().find(|b| b.key == "Return" && b.logo).unwrap();
+        assert_eq!((term.action.as_str(), term.custom), ("spawn kitty", true));
+        assert!(!list.iter().any(|b| b.key == "m" && b.logo && !b.alt && !b.ctrl));
+        let reference = list.iter().find(|b| b.action == "keyboard-reference").unwrap();
+        assert!(reference.custom && reference.ctrl && reference.logo && reference.key == "k");
+        // In a stable order.
+        assert_eq!(list, Bindings::new(&overrides).list());
     }
 
     #[test]

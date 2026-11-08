@@ -17,6 +17,10 @@ pub struct AppConn {
     pub pid: u32,
     pub name: String,
     pub menus: Vec<proto::Menu>,
+    /// Keys it answers outside its menus, for the keyboard reference.
+    pub key_commands: Vec<proto::KeyHelp>,
+    /// What its focused widget answers.
+    pub key_focused: Vec<proto::KeyHelp>,
     /// Bumped whenever its menus change.
     pub generation: u64,
 }
@@ -50,6 +54,8 @@ impl Registry {
                         pid: *pid,
                         name: name.clone(),
                         menus: Vec::new(),
+                        key_commands: Vec::new(),
+                        key_focused: Vec::new(),
                         generation: 0,
                     },
                 );
@@ -67,6 +73,14 @@ impl Registry {
                     RegistryChange::Nothing
                 }
             },
+            // What the reference lists: it asks when it shows.
+            proto::AppMessage::KeyHelp { commands, focused } => {
+                if let Some(a) = self.conns.get_mut(&conn) {
+                    a.key_commands = commands.clone();
+                    a.key_focused = focused.clone();
+                }
+                RegistryChange::Nothing
+            }
             _ => RegistryChange::Nothing,
         }
     }

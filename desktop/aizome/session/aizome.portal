@@ -1,6 +1,6 @@
-# Aizome's portal backend (aizome-portal): file choosers. Which interfaces
+# Aizome's portal backend (aizome-portal): file choosers and global shortcuts. Which interfaces
 # Aizome sessions take from it is aizome-portals.conf's to say.
 [portal]
 DBusName=org.freedesktop.impl.portal.desktop.aizome
-Interfaces=org.freedesktop.impl.portal.FileChooser
+Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.GlobalShortcuts
 UseIn=Aizome

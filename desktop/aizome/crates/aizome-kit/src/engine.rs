@@ -289,6 +289,10 @@ pub(crate) struct Core {
     pub queue: VecDeque<AnyMsg>,
     pub timers: HashMap<u64, TimerUse>,
     pub menubar: Vec<MenuSpec>,
+    /// Keys the program answers outside its menus.
+    pub key_commands: Vec<crate::keyhelp::KeyCommand>,
+    /// What the focused widget answered when it last had the keyboard.
+    pub focus_help: Vec<crate::keyhelp::KeyHint>,
     pub info: AppInfo,
     /// No Aizome shell: draw the menu bar along each window's top.
     pub in_window_menus: bool,
@@ -323,6 +327,8 @@ impl Core {
             queue: VecDeque::new(),
             timers: HashMap::new(),
             menubar: Vec::new(),
+            key_commands: Vec::new(),
+            focus_help: Vec::new(),
             info,
             in_window_menus: std::env::var_os("AIZOME_SHELL_SOCKET").is_none(),
             mods: Modifiers::NONE,
@@ -2363,6 +2369,28 @@ impl Core {
             self.default_key(win, &ev, focused, platform);
         }
         self.stats.event(started.elapsed());
+    }
+
+    /// What keys do now in the window with the keyboard: its focused
+    /// widget's, Tab if there's somewhere for it to go, and a dialog's
+    /// default keys. `None` while no window of the app has the keyboard.
+    pub fn focused_key_help(&self) -> Option<Vec<crate::keyhelp::KeyHint>> {
+        let w = self.wins.get(&self.key_window?)?;
+        if !w.has_keyboard {
+            return None;
+        }
+        let mut out =
+            w.focused.and_then(|f| w.input_node(f)).map(|i| w.tree.nodes[i].widget.key_help()).unwrap_or_default();
+        if w.tree.root.is_some() && w.tree.focus_chain(w.modal()).len() > 1 {
+            out.extend(crate::keyhelp::focus());
+        }
+        if w.modal().is_some() {
+            let win = self.key_window?;
+            let cancels = self.find_in_modal(win, |n| n.widget.is_cancel()).is_some();
+            let confirms = self.find_in_modal(win, |n| n.widget.is_default()).is_some();
+            out.extend(crate::keyhelp::dialog(cancels, confirms));
+        }
+        Some(out)
     }
 
     /// The app window a popup (or the window itself) belongs to.

@@ -122,6 +122,7 @@ impl InputExt for State {
         let Some(pointer) = self.az.seat.get_pointer() else { return };
         let serial = SERIAL_COUNTER.next_serial();
         if pressed {
+            crate::hold::pointer_pressed(self);
             let pos = pointer.current_location();
             let under = match self.under(pos) {
                 Under::Surface(f, _, _) => Some(f.0),
@@ -277,6 +278,10 @@ impl InputExt for State {
         let (keycode, pressed, mods, syms) = (ev.keycode, ev.pressed, &ev.mods, ev.syms);
         let m = Mods::from_state(mods);
 
+        // ❖ held alone may show the keyboard reference. Watched, not
+        // taken: the key goes on as it would have.
+        crate::hold::observe(self, ev);
+
         // Overlays (switcher, overview, marking menu, area picker) take
         // keys first, releases of ❖ included.
         if let Some(d) = crate::overlays::key(self, syms, m, pressed, ev.utf8) {
@@ -295,6 +300,14 @@ impl InputExt for State {
         }
         if self.az.lock.is_locked() {
             return KeyDecision::Forward;
+        }
+        // While it shows, keys are the reference's: none is a binding, and
+        // none reaches the app behind it.
+        if let Some(d) = crate::hold::decide(self, ev) {
+            if let KeyDecision::Swallow = d {
+                self.az.suppressed_keys.insert(keycode);
+            }
+            return d;
         }
         let inhibited = self
             .az
@@ -323,6 +336,11 @@ impl InputExt for State {
                 self.lg.m().pending_action = Some(action);
                 return KeyDecision::Act;
             }
+        }
+        // An app's global shortcut, after everything of the system's.
+        if !inhibited && crate::globals::fire(self, keycode, m, syms) {
+            self.az.suppressed_keys.insert(keycode);
+            return KeyDecision::Swallow;
         }
         if !inhibited && let Some(fake) = translation(self, mods) {
             self.az.translated_keys.insert(keycode);

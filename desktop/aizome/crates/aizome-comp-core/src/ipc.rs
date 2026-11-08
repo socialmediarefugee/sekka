@@ -227,6 +227,10 @@ impl State {
                     }
                     Response::Ok
                 }
+                // The connection's too: its keys end when it does.
+                Ok(Request::SetGlobalShortcuts { session, app_id, shortcuts }) => {
+                    self.set_global_shortcuts(id, session, app_id, shortcuts)
+                }
                 Ok(req) => {
                     debug!("IPC {req:?}");
                     self.handle_request(req)

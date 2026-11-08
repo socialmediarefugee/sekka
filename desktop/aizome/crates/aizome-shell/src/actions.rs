@@ -110,6 +110,8 @@ pub enum Action {
         path: PathBuf,
     },
     ShowDesktop,
+    /// The keyboard reference, to stay until Escape.
+    KeyboardReference,
     /// About an app (or Aizome when `None`).
     About {
         app_id: Option<String>,

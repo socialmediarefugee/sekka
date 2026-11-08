@@ -34,6 +34,7 @@ pub mod pam;
 pub mod power;
 pub mod recording;
 mod recording_glue;
+pub mod reference;
 pub mod services;
 pub mod sharing;
 pub mod shelf;

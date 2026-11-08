@@ -87,6 +87,8 @@ Protocol version: **1** (`version` reports it).
 | `recovery-action` | `action`, `app_id?` | `message {message}` or `error`; does one of the overlay's actions, open or not: `force-quit` and `close` (with `app_id`), `reset-input`, `restart-shell`, `reload-compositor`, `lock`, `log-out`, `text-console`. Over the lock screen only `reset-input`, `restart-shell` and `text-console` |
 | `input-state` | | `input-state {state: InputState}` |
 | `keyboards` | | `keyboards {keyboards: [KeyboardInfo]}`: the keyboards that type (a space bar and the letters: not a power button, nor a keyboard's media keys), each once however many devices it has, `{name, id, bus, last}`: `id` is vendor and product as `lsusb` writes them (`05ac:029c`), `bus` `usb`, `bluetooth`, `built-in` or `other` (a VM's, uinput), `last` whether it typed last |
+| `key-bindings` | | `key-bindings {bindings: [KeyBinding]}`: the bindings in force, the core's keys first (`aizomectl key-bindings`). Read-only. |
+| `set-global-shortcuts` | `session`, `app_id`, `shortcuts: [{id, description, trigger}]` | `global-shortcuts {accepted}`; on a subscribed connection, which alone hears them and whose closing ends them. For `aizome-portal`. Left out of `accepted`: a chord the system or another session has, and anything without ❖, ⌃ or ⌥ other than a function key. `[]` gives the session's back |
 | `catch-key` | `tag?` | `ok` at once (an error on a connection that hasn't subscribed); the next key pressed (unless the screen is locked) is swallowed, press and release, and sent as `key-caught` with this tag to the connection that asked alone: what Settei's keyboard setup asks, as no app hears a modifier key alone. It waits only while that connection stays open, until it asks again without a tag (another connection's asking without one changes nothing) or another connection asks for a key in its place |
 | `debug-stall` | `seconds` | `ok` after blocking the main loop that long (at most 60 s), to try the watchdog (`docs/recovery.md`) |
 | `pick-area` | `tag?`, `prompt?`, `targets?` | `ok` at once; the screenshot picker opens (drag over an area, click for the whole display under the pointer, Space and a click for a window, Esc to give up), says `pick-started` with this tag, and its pick is sent to subscribers as `area-picked` with it, not taken as a screenshot. `targets` narrows what may be picked (`area`, `display`, `window`; all when left out): without `area` a drag picks the display under the pointer, with `window` alone the picker starts at windows, and in window mode a click on no window keeps picking. `prompt` puts a banner at the top of each display saying what the pick is for, with the keys. The shell uses it to choose what to record, `aizome-share-picker` what to share |
@@ -199,6 +201,16 @@ the notice after a restart), `panel` (its rectangle while open).
 surface/hidden cursor), `pointer_focus` and `keyboard_focus` (app IDs;
 `the lock screen on <output>` for a lock surface; else `a surface`).
 
+### KeyBinding
+
+`ctrl`, `alt`, `shift`, `logo`; `key` (the XKB keysym's name: `h`, `Up`,
+`bracketleft`, `XF86AudioMute`); `action` (its name in `[keys.bindings]`);
+`owner` (`core`, `compositor`, `shell` for a `binding` event, or `app` for a
+global shortcut, with its `label` and `app_id`); `context`
+(`terminal` or `aizome-apps`, when other apps keep the key; left out when it
+applies everywhere); `custom` (set by `[keys.bindings]`). With the logic set
+aside only the core's keys are listed.
+
 ### WindowInfo
 
 | Field | |
@@ -273,6 +285,9 @@ and for wl_shm reading it back).
 | `outputs-changed` | `outputs` | plugged, unplugged, reconfigured, or their usable area changed |
 | `config-changed` | | settings were applied |
 | `binding` | `action`, `pointer? [x,y]`, `output?` | a key or pointer binding that belongs to the shell |
+| `global-shortcut` | `session`, `id`, `pressed` | a global shortcut's key went down or up, to the connection that set it alone |
+| `global-shortcuts-changed` | | which global shortcuts are bound changed |
+| `reference-modifiers` | `ctrl`, `alt`, `shift`, `logo` | the modifiers changed while the keyboard reference has the keyboard (no other surface's) |
 | `screenshot-taken` | `path` | |
 | `idle` | `kind` (`lock` or `monitors-off`) | no input for the configured minutes |
 | `resumed` | | input after `idle` |
@@ -333,6 +348,8 @@ Sent to subscribers as `binding` events, for the shell:
 | brightness keys | `brightness-up`, `brightness-down` |
 | media keys | `play-pause`, `next`, `previous`, `stop` |
 | ❖-right-click | `app-menu`, with `pointer` and `output` |
+| ❖ held alone for `[keys] reference_hold_ms` (default 600; 0 turns it off) | `keyboard-reference-show`, then `keyboard-reference-hide` when ❖ is let go |
+| — (for `[keys.bindings]`) | `keyboard-reference` (opens it to stay until Escape, or closes it) |
 
 Pointer bindings handled by the compositor: ⌃❖-drag moves the window under
 the pointer, ⌃❖-right-drag resizes it from the nearest corner.

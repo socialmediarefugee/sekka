@@ -30,6 +30,16 @@ pub enum AppMessage {
     Hello { app_id: String, pid: u32, name: String },
     /// The app's menus, whole: the first time and whenever they change.
     Menus { menus: Vec<Menu> },
+    /// What keys do beyond the menus, whole, whenever it changes: for the
+    /// keyboard reference, and nothing else.
+    KeyHelp {
+        /// Commands the app answers outside its menus.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        commands: Vec<KeyHelp>,
+        /// What the focused widget and its window answer now.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        focused: Vec<KeyHelp>,
+    },
     /// The answer to [`ShellMessage::ServicesText`]: the focused widget's
     /// selected text, if there is any.
     ServicesText {
@@ -222,6 +232,21 @@ pub struct Shortcut {
     pub ctrl: bool,
 }
 
+/// A key described for the keyboard reference: it says what the key does,
+/// and nothing can be run through it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyHelp {
+    /// Stays the same while the command does.
+    pub id: String,
+    pub title: String,
+    /// The heading it's listed under.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    pub shortcut: Shortcut,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
 impl Shortcut {
     /// As menus print it: ⌃ ⌥ ⇧ ❖ then the key.
     pub fn label(&self) -> String {
@@ -367,6 +392,21 @@ mod tests {
         assert_eq!(encode(&reply), "{\"type\":\"reply\",\"ok\":true}\n");
         // An app built before replies existed skips them.
         assert!(decode::<AppMessage>("{\"type\":\"what\"}").is_err());
+    }
+
+    #[test]
+    fn key_help_is_a_line_of_its_own() {
+        let help = KeyHelp {
+            id: "next".into(),
+            title: "Next Photo".into(),
+            category: "Viewing".into(),
+            shortcut: Shortcut { key: "Right".into(), ..Default::default() },
+            enabled: true,
+        };
+        let m = AppMessage::KeyHelp { commands: vec![help], focused: vec![] };
+        let line = encode(&m);
+        assert!(line.starts_with("{\"type\":\"key-help\",\"commands\":[{\"id\":\"next\""), "{line}");
+        assert_eq!(decode::<AppMessage>(&line).unwrap(), m);
     }
 
     #[test]

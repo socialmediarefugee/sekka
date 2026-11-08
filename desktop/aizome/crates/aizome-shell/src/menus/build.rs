@@ -262,6 +262,7 @@ pub fn toolchest(input: &ToolchestInput) -> Menu {
     .chain(std::iter::once(
         Entry::action("Application Launches…", Action::LaunchDetails { id: None }).glyph(Icon::Activity),
     ))
+    .chain(std::iter::once(Entry::action("Keyboard Reference", Action::KeyboardReference).glyph(Icon::Keyboard)))
     .chain(std::iter::once(
         Entry::action("Terminal", Action::Wm(Request::Action { action: "terminal".into() }))
             .glyph(Icon::SquareTerminal)

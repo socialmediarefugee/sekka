@@ -31,6 +31,22 @@ impl State {
             },
             Request::Outputs => Response::Outputs { outputs: crate::outputs::all_info(&self.az) },
             Request::Keyboards => Response::Keyboards { keyboards: self.az.keyboards.info() },
+            Request::KeyBindings => {
+                let mut bindings = crate::input::core_key_bindings();
+                if self.lg.healthy()
+                    && let Some(Response::KeyBindings { bindings: logic }) =
+                        self.lg_call(None, |vt, st| (vt.request)(st, &Request::KeyBindings))
+                {
+                    // The core's keys come first, so a chord it keeps isn't
+                    // the logic's, whatever `[keys.bindings]` says.
+                    let same = |a: &aizome_ipc::KeyBinding, b: &aizome_ipc::KeyBinding| {
+                        (a.ctrl, a.alt, a.shift, a.logo, &a.key) == (b.ctrl, b.alt, b.shift, b.logo, &b.key)
+                    };
+                    let core = bindings.clone();
+                    bindings.extend(logic.into_iter().filter(|b| !core.iter().any(|c| same(c, b))));
+                }
+                Response::KeyBindings { bindings }
+            }
             Request::CatchKey { .. } => return Err("the connection that waits for the key asks".into()),
             Request::Spawn { argv, cwd, in_desk_folder } => {
                 let cwd = cwd.map(|c| aizome_config::expand_home(&c)).or_else(|| {

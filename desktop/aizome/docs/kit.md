@@ -427,6 +427,14 @@ elsewhere), the press is over and the next one starts afresh.
   key. With nothing focused, keys go to what's under the pointer (a scroll
   view pages).
 
+### Telling the keyboard reference
+
+Menu shortcuts are listed for you. Keys an app answers in its own handlers
+are its to declare, from `Program::keys`: a stable id, a heading, a title
+and the `Shortcut`. A widget of your own says what it answers while focused
+from `Widget::key_help`, built from how it's configured now (no Open without
+something to open with). They describe; declaring a key doesn't bind it.
+
 ## Menus
 
 `Program::menus()` returns a `MenuBar`; the default is

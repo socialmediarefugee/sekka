@@ -133,6 +133,8 @@ pub enum Msg {
     MoveUp(usize),
     Switch(usize),
     Delay(f64),
+    ReferenceHold(bool),
+    ReferenceDelay(f64),
     Rate(f64),
     Trial(String),
     Modifiers(usize),
@@ -479,6 +481,24 @@ impl Keyboard {
         let map = keys::effective(&s.keys.bindings);
         let defaults = keys::effective(&BTreeMap::new());
         let desks = s.desks_or_default().len();
+        let hold = s.keys.reference_hold_ms;
+        let mut reference = vec![
+            form::row("Hold ❖ to see shortcuts", toggle(hold > 0).on_toggle(Msg::ReferenceHold))
+                .entry("reference-hold")
+                .help("Hold ❖ alone and the keyboard reference shows what the app and Aizome's keys do."),
+        ];
+        if hold > 0 {
+            reference.push(
+                form::row(
+                    "Delay",
+                    crate::panes::mouse::speed_slider(-f64::from(hold), -2000.0..=-150.0, "Long", "Short", |v| {
+                        Msg::ReferenceDelay(-v)
+                    }),
+                )
+                .entry("reference-delay")
+                .detail(format!("{hold} ms")),
+            );
+        }
         let mut out = vec![vcx.anchor(
             "shortcuts",
             form::note::<Msg>("Only these belong to the system; every other ❖ shortcut is the app's, as ⌘ is on a Mac. Click a shortcut to type a new one."),
@@ -567,6 +587,7 @@ impl Keyboard {
             rows,
             Some("Programs of your own on keys of their own: a terminal on ❖⌥T, a screenshot tool, a script.".into()),
         ));
+        out.push(vcx.section("Keyboard Reference", reference));
         out.push(
             row![
                 spacer(),
@@ -934,6 +955,12 @@ impl Pane for Keyboard {
             ]),
             SettingEntry::new("compose", "Compose key").keywords(&["accents", "special characters", "multi key"]),
             SettingEntry::new("numlock", "Num Lock on at start").keywords(&["numpad", "keypad"]),
+            SettingEntry::new("reference-hold", "Hold ❖ to see shortcuts").keywords(&[
+                "keyboard reference",
+                "keycue",
+                "cheat sheet",
+                "shortcuts",
+            ]),
             SettingEntry::new("shortcuts", "Keyboard shortcuts").keywords(&["hotkeys", "bindings", "keys"]),
             SettingEntry::new("commands", "Commands on keys of your own").keywords(&[
                 "custom shortcut",
@@ -970,7 +997,7 @@ impl Pane for Keyboard {
     }
 
     fn focus_entry(&mut self, entry: &str, cx: &mut PaneCx<Msg>) {
-        self.tab = if entry.starts_with("shortcut") || entry == "commands" { Tab::Shortcuts } else { Tab::Typing };
+        self.tab = if entry.starts_with("shortcut") || entry.starts_with("reference") || entry == "commands" { Tab::Shortcuts } else { Tab::Typing };
         // `keyboard.setup`: the optional keyboard setup sheet,
         // with `--keyboard` naming it.
         if entry != "setup" {
@@ -1055,6 +1082,10 @@ impl Pane for Keyboard {
                 let k = &mut s.input.keyboard;
                 k.options = replace_options(&k.options, |o| o.starts_with("grp:"), SWITCH.get(i).and_then(|c| c.1));
             }),
+            Msg::ReferenceHold(on) => cx.change(|s| s.keys.reference_hold_ms = if on { 600 } else { 0 }),
+            Msg::ReferenceDelay(v) => {
+                cx.change(|s| s.keys.reference_hold_ms = ((v / 50.0).round() * 50.0).clamp(150.0, 2000.0) as u32)
+            }
             Msg::Delay(v) => {
                 cx.change(|s| s.input.keyboard.repeat_delay = ((v / 25.0).round() * 25.0).clamp(150.0, 1000.0) as u32)
             }

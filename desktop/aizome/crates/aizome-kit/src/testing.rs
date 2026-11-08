@@ -802,6 +802,11 @@ impl<P: Program> Harness<P> {
         self.platform.fullscreen.get(&win).copied()
     }
 
+    /// What the focused widget answers, as the reference would be told.
+    pub fn focused_key_help(&self) -> Option<Vec<crate::keyhelp::KeyHint>> {
+        self.rt.core.focused_key_help()
+    }
+
     /// A key press (and release) in the window with the keyboard.
     pub fn key(&mut self, key: WindowKey, k: Key, mods: Modifiers) {
         let win = self.keyboard_window(key);

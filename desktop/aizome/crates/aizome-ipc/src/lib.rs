@@ -402,6 +402,20 @@ pub enum Request {
     /// The keyboards that type, one entry for each (a keyboard with several
     /// devices is one), and which typed last. → [`Response::Keyboards`].
     Keyboards,
+    /// The key bindings in force now (defaults, `[keys.bindings]` and the
+    /// core's own keys, as they resolve): read-only, for showing them.
+    /// → [`Response::KeyBindings`].
+    KeyBindings,
+    /// Sets a global-shortcut session's keys (the portal's, for an app the
+    /// person has said may have them); none gives them back. On a
+    /// subscribed connection, which hears them as [`Event::GlobalShortcut`]
+    /// and whose closing ends them. → [`Response::GlobalShortcuts`].
+    SetGlobalShortcuts {
+        session: String,
+        #[serde(default)]
+        app_id: String,
+        shortcuts: Vec<GlobalShortcut>,
+    },
     /// Swallows the next key pressed (unless the screen is locked) and
     /// tells the connection that asked, alone, which it was and on which
     /// keyboard, by [`Event::KeyCaught`] with this `tag`: Settei's keyboard
@@ -573,6 +587,14 @@ pub enum Response {
     Keyboards {
         keyboards: Vec<KeyboardInfo>,
     },
+    KeyBindings {
+        bindings: Vec<KeyBinding>,
+    },
+    /// The shortcuts accepted: a chord the system or another app has, or
+    /// one that isn't really a chord, is left out.
+    GlobalShortcuts {
+        accepted: Vec<GlobalShortcut>,
+    },
     Shares {
         shares: Vec<ShareInfo>,
     },
@@ -665,6 +687,71 @@ pub struct RecoveryApp {
     /// Its process is gone, a zombie, stopped or dumping core while its
     /// windows linger.
     pub crashed: bool,
+}
+
+/// Who answers a key binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BindingOwner {
+    /// The compositor's core: works with the logic set aside.
+    Core,
+    /// The compositor's logic: window management, Desks, captures.
+    Compositor,
+    /// Reported to the shell as a `binding` event.
+    Shell,
+    /// An app's global shortcut, through the portal.
+    App,
+}
+
+/// Where a key binding applies, when it isn't everywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BindingContext {
+    /// Over a terminal; other apps keep the key.
+    Terminal,
+    /// Over Aizome's apps and the desktop; other apps keep the key.
+    AizomeApps,
+}
+
+/// A key binding in force: a key with its modifiers and what it does. It
+/// describes the binding; `action` runs only through the compositor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBinding {
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub logo: bool,
+    /// The XKB keysym's name (`h`, `Up`, `bracketleft`, `XF86AudioMute`).
+    pub key: String,
+    /// The action's name, as `[keys.bindings]` and the `action` request
+    /// write it (`overview`, `spawn foot`).
+    pub action: String,
+    pub owner: BindingOwner,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<BindingContext>,
+    /// It comes from `[keys.bindings]`, not Aizome's defaults.
+    #[serde(default)]
+    pub custom: bool,
+    /// What an app calls it, for [`BindingOwner::App`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whose it is, for [`BindingOwner::App`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+}
+
+/// A global shortcut an app holds, or asks for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalShortcut {
+    pub id: String,
+    #[serde(default)]
+    pub description: String,
+    /// As the portal writes one: `CTRL+ALT+m`, `LOGO+F9`.
+    pub trigger: String,
 }
 
 /// The seat's input state, for tests and for seeing what is stuck.
@@ -931,6 +1018,25 @@ pub enum Event {
         outputs: Vec<OutputInfo>,
     },
     ConfigChanged,
+    /// A global shortcut's key went down or up, to the connection that set
+    /// it alone.
+    GlobalShortcut {
+        session: String,
+        id: String,
+        pressed: bool,
+    },
+    /// Which global shortcuts are bound changed: their list is
+    /// [`Request::KeyBindings`]'s.
+    GlobalShortcutsChanged,
+    /// The modifiers held, while the keyboard reference has the keys: what
+    /// narrows it to the shortcuts they start. A surface hears no key for a
+    /// modifier alone.
+    ReferenceModifiers {
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        logo: bool,
+    },
     /// A key or pointer binding that belongs to the shell (`palette`,
     /// `toolchest`, `lock`, `screenshot-tool`, the media keys, `app-menu`
     /// for ❖-right-click with the pointer position, …; docs/ipc.md lists
@@ -1116,6 +1222,12 @@ pub struct Events {
 impl Events {
     pub fn stream(&self) -> &UnixStream {
         self.reader.get_ref()
+    }
+
+    /// Whether an event may be had without the socket having more: what
+    /// polling the socket can't see.
+    pub fn buffered(&self) -> bool {
+        !self.early.is_empty() || !self.reader.buffer().is_empty()
     }
 
     /// Sends a request on this connection and waits for its response,

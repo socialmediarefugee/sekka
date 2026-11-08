@@ -316,6 +316,10 @@ fn paint_face(
 }
 
 impl Widget for ButtonWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        if self.enabled && self.on_press.is_some() { crate::keyhelp::activates("Button", "Press") } else { Vec::new() }
+    }
+
     fn name(&self) -> &'static str {
         "button"
     }
@@ -533,6 +537,10 @@ impl ToggleWidget {
 }
 
 impl Widget for ToggleWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        if self.usable() { crate::keyhelp::activates("Switch", "Turn On or Off") } else { Vec::new() }
+    }
+
     fn name(&self) -> &'static str {
         "toggle"
     }
@@ -770,6 +778,10 @@ impl Check {
 const MARK: f64 = 14.0;
 
 impl Widget for Check {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        if self.usable() { crate::keyhelp::activates("Checkbox", "Check or Uncheck") } else { Vec::new() }
+    }
+
     fn name(&self) -> &'static str {
         match self.kind {
             CheckKind::Box => "checkbox",
@@ -1018,6 +1030,10 @@ impl SliderWidget {
 }
 
 impl Widget for SliderWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        if self.enabled && self.on_change.is_some() { crate::keyhelp::slider() } else { Vec::new() }
+    }
+
     fn name(&self) -> &'static str {
         "slider"
     }
@@ -1261,6 +1277,10 @@ impl StepperWidget {
 }
 
 impl Widget for StepperWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        if self.enabled && self.on_change.is_some() { crate::keyhelp::stepper() } else { Vec::new() }
+    }
+
     fn name(&self) -> &'static str {
         "stepper"
     }
@@ -1481,6 +1501,10 @@ impl SegWidget {
 }
 
 impl Widget for SegWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        if self.enabled { crate::keyhelp::segmented() } else { Vec::new() }
+    }
+
     fn name(&self) -> &'static str {
         "segmented"
     }
@@ -1745,6 +1769,10 @@ impl DropdownWidget {
 }
 
 impl Widget for DropdownWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        if self.usable() { crate::keyhelp::dropdown() } else { Vec::new() }
+    }
+
     fn name(&self) -> &'static str {
         "dropdown"
     }

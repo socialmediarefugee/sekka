@@ -526,8 +526,21 @@ pub struct Keys {
     /// (`"overview"`, `"spawn foot"`, `"none"` to unbind). See the
     /// compositor's documentation for the action names.
     pub bindings: BTreeMap<String, String>,
+    /// How long ❖ is held alone before the keyboard reference shows, in
+    /// milliseconds; 0 turns the hold off.
+    pub reference_hold_ms: u32,
     #[serde(flatten)]
     pub extra: toml::Table,
+}
+
+impl Keys {
+    /// How long ❖ is held alone before the keyboard reference shows; none
+    /// when the hold is off. A value too short to tell from a chord, or
+    /// too long to mean anything, is brought within reason.
+    pub fn reference_hold(&self) -> Option<std::time::Duration> {
+        (self.reference_hold_ms > 0)
+            .then(|| std::time::Duration::from_millis(u64::from(self.reference_hold_ms.clamp(150, 5000))))
+    }
 }
 
 impl Default for Keys {
@@ -537,6 +550,7 @@ impl Default for Keys {
             terminals: default_terminals(),
             legacy_terminal: None,
             bindings: BTreeMap::new(),
+            reference_hold_ms: 600,
             extra: toml::Table::new(),
         }
     }

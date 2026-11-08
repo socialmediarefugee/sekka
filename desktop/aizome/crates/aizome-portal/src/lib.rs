@@ -12,8 +12,14 @@
 //! window over the app that asked, and writes its answer to its standard
 //! output; closing the request ends it. A chooser that fails takes no
 //! other request with it.
+//!
+//! It also answers `org.freedesktop.impl.portal.GlobalShortcuts`
+//! ([`global`]): the person is asked ([`consent`]), then the compositor
+//! holds the keys for as long as the session lasts.
 
 pub mod chooser;
+pub mod consent;
+pub mod global;
 pub mod filter;
 pub mod memory;
 pub mod request;

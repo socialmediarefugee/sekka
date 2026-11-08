@@ -103,6 +103,8 @@ pub struct LogicVTable {
     pub pointer_axis: fn(&mut State, &AxisEvent),
     /// A touch went down at a point: focus what's there.
     pub touch_down: fn(&mut State, Point<f64, Logical>),
+    /// A keyboard went: keys it held will never be let go.
+    pub keyboard_removed: fn(&mut State),
 
     // ---- frames -------------------------------------------------------------------
     /// What an output shows under the pointer and the drag icon, front

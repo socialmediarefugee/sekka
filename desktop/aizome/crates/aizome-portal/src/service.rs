@@ -130,8 +130,8 @@ impl FileChooser {
 }
 
 /// A call in progress, at its handle.
-struct RequestHandle {
-    cancel: Cancel,
+pub(crate) struct RequestHandle {
+    pub(crate) cancel: Cancel,
 }
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Request")]
@@ -144,11 +144,17 @@ impl RequestHandle {
 /// Serve the portal on the session bus until the bus goes, or another
 /// backend takes the name.
 pub fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    let (shortcuts, fired) = crate::global::GlobalShortcuts::new(crate::global::own_consent());
     // Served before the name is taken, so that no call finds nothing.
     let connection = zbus::blocking::connection::Builder::session()?
         .serve_at(crate::OBJECT_PATH, FileChooser::new(own_chooser()))?
+        .serve_at(crate::OBJECT_PATH, shortcuts)?
         .name(crate::BUS_NAME)?
         .build()?;
+    {
+        let connection = connection.clone();
+        std::thread::spawn(move || fired.emit_on(connection));
+    }
     log::info!("serving {}", crate::BUS_NAME);
     let bus = zbus::blocking::fdo::DBusProxy::new(&connection)?;
     let ours = connection.unique_name().map(|n| n.to_string());

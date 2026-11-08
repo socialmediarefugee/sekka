@@ -28,11 +28,13 @@
 pub mod actions;
 pub mod anim;
 pub mod bindings;
+pub mod globals;
 pub mod cmdkey;
 pub mod config;
 pub mod decor;
 pub mod frost;
 pub mod grabs;
+pub mod hold;
 pub mod hooks;
 pub mod input;
 pub mod memory;
@@ -83,6 +85,8 @@ pub struct Logic {
     pub interactive: input::Interactive,
     /// Slow keys and sticky keys.
     pub access: input::Access,
+    /// ❖ held alone, on its way to showing the keyboard reference.
+    pub hold: hold::Hold,
     /// The action a key decided on, run once the key is through.
     pub pending_action: Option<bindings::Action>,
     /// What was last published to the core ([`hooks::publish`]).
@@ -140,6 +144,7 @@ impl Logic {
             slides: slides::Slides::default(),
             interactive: input::Interactive::default(),
             access: input::Access::default(),
+            hold: hold::Hold::default(),
             pending_action: None,
             published: None,
             scales_seen: None,

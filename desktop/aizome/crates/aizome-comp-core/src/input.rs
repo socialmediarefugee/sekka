@@ -468,6 +468,7 @@ impl State {
         }
         // A swallowed press swallows its release.
         if !pressed && self.az.suppressed_keys.remove(&keycode) {
+            self.global_released(keycode);
             return Decision::Swallow;
         }
         // A key someone asked for (Settei's keyboard setup): which it was,
@@ -549,6 +550,99 @@ impl State {
         crate::session::notify_stopping();
         self.az.signal.stop();
     }
+}
+
+/// A global shortcut held by a portal session.
+#[derive(Clone, Debug)]
+pub struct GlobalBinding {
+    /// The connection that set it, and hears it.
+    pub conn: u64,
+    pub session: String,
+    pub app_id: String,
+    pub shortcut: aizome_ipc::GlobalShortcut,
+}
+
+/// As many global shortcuts as the desktop will hold.
+pub const MAX_GLOBAL_SHORTCUTS: usize = 256;
+
+impl State {
+    /// Sets a session's global shortcuts for connection `conn`: the logic
+    /// knows which chords are free.
+    pub(crate) fn set_global_shortcuts(
+        &mut self,
+        conn: u64,
+        session: String,
+        app_id: String,
+        shortcuts: Vec<aizome_ipc::GlobalShortcut>,
+    ) -> aizome_ipc::Response {
+        use aizome_ipc::{Event, Request, Response};
+        if !self.az.ipc.is_subscribed(conn) {
+            return Response::error("subscribe first: a global shortcut comes to the connection that sets it");
+        }
+        if self.az.global_shortcuts.iter().any(|g| g.session == session && g.conn != conn) {
+            return Response::error("another connection holds that session");
+        }
+        let ipc = &self.az.ipc;
+        let keep = |g: &GlobalBinding| g.session != session && ipc.is_subscribed(g.conn);
+        let mut list = std::mem::take(&mut self.az.global_shortcuts);
+        list.retain(keep);
+        self.az.global_shortcuts = list;
+        let room = MAX_GLOBAL_SHORTCUTS.saturating_sub(self.az.global_shortcuts.len());
+        let wanted: Vec<_> = shortcuts.into_iter().take(room).collect();
+        let accepted = if wanted.is_empty() || !self.lg.healthy() {
+            Vec::new()
+        } else {
+            let ask =
+                Request::SetGlobalShortcuts { session: session.clone(), app_id: app_id.clone(), shortcuts: wanted };
+            match self.lg_call(None, |vt, st| (vt.request)(st, &ask)) {
+                Some(Response::GlobalShortcuts { accepted }) => accepted,
+                _ => Vec::new(),
+            }
+        };
+        self.az.global_shortcuts.extend(accepted.iter().map(|shortcut| GlobalBinding {
+            conn,
+            session: session.clone(),
+            app_id: app_id.clone(),
+            shortcut: shortcut.clone(),
+        }));
+        self.az.ipc.emit(&Event::GlobalShortcutsChanged);
+        Response::GlobalShortcuts { accepted }
+    }
+
+    /// Tells whoever holds a global shortcut that its key was let go.
+    fn global_released(&mut self, keycode: Keycode) {
+        if let Some((conn, session, id)) = self.az.global_held.remove(&keycode) {
+            self.az.ipc.emit_to(conn, &aizome_ipc::Event::GlobalShortcut { session, id, pressed: false });
+        }
+    }
+
+    /// Every global shortcut's key lets go (a keyboard went: no release
+    /// will come).
+    pub(crate) fn global_all_released(&mut self) {
+        for keycode in self.az.global_held.keys().copied().collect::<Vec<_>>() {
+            self.global_released(keycode);
+        }
+    }
+}
+
+/// The keys the core answers itself, as the binding list reports them.
+/// (Its virtual-terminal keys are in the logic's table too, as `vt-N`.)
+pub fn core_key_bindings() -> Vec<aizome_ipc::KeyBinding> {
+    use aizome_ipc::{BindingOwner, KeyBinding};
+    let chord = |ctrl, alt, logo, key: &str, action: &str| KeyBinding {
+        ctrl,
+        alt,
+        shift: false,
+        logo,
+        key: key.to_owned(),
+        action: action.to_owned(),
+        owner: BindingOwner::Core,
+        context: None,
+        custom: false,
+        label: None,
+        app_id: None,
+    };
+    vec![chord(true, false, true, "r", "reload"), chord(true, true, false, "Delete", "recovery")]
 }
 
 /// The keys the core keeps besides ⌃⌥Delete (the recovery overlay's): VT

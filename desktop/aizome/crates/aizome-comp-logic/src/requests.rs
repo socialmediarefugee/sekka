@@ -256,6 +256,14 @@ fn wm_request(st: &mut State, req: Request) -> Result<Option<Response>, String> 
             st.run_action(a);
             Response::Ok
         }
+        Request::KeyBindings => {
+            let mut bindings = st.lg.r().bindings.list();
+            bindings.extend(crate::globals::listed(st));
+            Response::KeyBindings { bindings }
+        }
+        Request::SetGlobalShortcuts { shortcuts, .. } => {
+            Response::GlobalShortcuts { accepted: crate::globals::acceptable(st, shortcuts) }
+        }
         Request::PickArea { tag, prompt, targets } => {
             let report = crate::overlays::area::Report::new(tag, prompt, &targets);
             crate::overlays::start_area_pick(st, Some(report));

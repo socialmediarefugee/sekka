@@ -868,6 +868,10 @@ impl EditorWidget {
 }
 
 impl Widget for EditorWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        crate::keyhelp::text_editor(self.editable())
+    }
+
     fn name(&self) -> &'static str {
         "text-editor"
     }

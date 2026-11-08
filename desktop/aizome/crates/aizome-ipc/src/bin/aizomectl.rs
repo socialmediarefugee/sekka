@@ -442,6 +442,7 @@ fn parse(command: &str, mut args: Vec<String>) -> Result<Request, String> {
         "quit" => Request::Quit,
         "input-state" => Request::InputState,
         "keyboards" => Request::Keyboards,
+        "key-bindings" => Request::KeyBindings,
         "debug-stall" => {
             need(&args, 1, "how many seconds")?;
             Request::DebugStall { seconds: args[0].parse().map_err(|_| format!("not a number: {}", args[0]))? }
@@ -691,6 +692,22 @@ fn print_response(r: &Response) -> ExitCode {
             println!("actions: {}", state.actions.join(", "));
             if let Some(m) = &state.message {
                 println!("{m}");
+            }
+        }
+        Response::GlobalShortcuts { accepted } => {
+            for s in accepted.iter() {
+                println!("{}\t{}", s.trigger, s.id);
+            }
+        }
+        Response::KeyBindings { bindings } => {
+            for b in bindings.iter() {
+                let mut chord = String::new();
+                for (on, name) in [(b.ctrl, "Ctrl+"), (b.alt, "Alt+"), (b.shift, "Shift+"), (b.logo, "Super+")] {
+                    if on {
+                        chord.push_str(name);
+                    }
+                }
+                println!("{chord}{}\t{}", b.key, b.action);
             }
         }
         Response::InputState { state } => {
@@ -1008,6 +1025,13 @@ fn describe_event(e: &Event) -> String {
             format!("outputs {}", outputs.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(" "))
         }
         Event::ConfigChanged => "config changed".into(),
+        Event::GlobalShortcut { session, id, pressed } => {
+            format!("global shortcut {id} of {session} {}", if *pressed { "down" } else { "up" })
+        }
+        Event::GlobalShortcutsChanged => "global shortcuts changed".into(),
+        Event::ReferenceModifiers { ctrl, alt, shift, logo } => {
+            format!("reference modifiers ctrl={ctrl} alt={alt} shift={shift} logo={logo}")
+        }
         Event::Binding { action, pointer, output } => {
             let mut s = format!("binding {action}");
             if let Some((x, y)) = pointer {

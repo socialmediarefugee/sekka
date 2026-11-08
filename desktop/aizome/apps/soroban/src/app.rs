@@ -515,6 +515,21 @@ pub fn key_message(k: &KeyEvent) -> Option<Msg> {
 impl Program for Soroban {
     type Msg = Msg;
 
+    /// What [`key_message`] answers that no menu lists.
+    fn keys(&self) -> Vec<aizome_kit::KeyCommand> {
+        use aizome_kit::KeyCommand;
+        [
+            ("add", "Add", '+'),
+            ("subtract", "Subtract", '-'),
+            ("multiply", "Multiply", '*'),
+            ("divide", "Divide", '/'),
+            ("point", "Decimal Point", '.'),
+        ]
+        .into_iter()
+        .map(|(id, title, c)| KeyCommand::new(id, "Typing", title, Shortcut::key(ShortcutKey::Char(c))))
+        .collect()
+    }
+
     fn info(&self) -> AppInfo {
         AppInfo::new(APP_ID, "Soroban", "Calculator").icon(Icon::Calculator).version(env!("CARGO_PKG_VERSION"))
     }
@@ -750,4 +765,20 @@ impl Program for Soroban {
 /// The value the display shows, as a number (for tests).
 pub fn shown_value(s: &Soroban) -> Option<Num> {
     if s.calc.fresh { Some(s.calc.answer()) } else { s.calc.evaluate().ok() }
+}
+
+#[cfg(test)]
+mod key_help_tests {
+    use super::*;
+
+    #[test]
+    fn what_it_lists_are_keys_it_has() {
+        let s = Soroban::new(None);
+        let listed = s.keys();
+        assert!(!listed.is_empty());
+        for k in listed {
+            let ShortcutKey::Char(c) = k.shortcut.key else { panic!("{k:?}") };
+            assert!(s.key_for(c).is_some(), "{c} is on the keypad");
+        }
+    }
 }

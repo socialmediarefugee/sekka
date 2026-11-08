@@ -66,6 +66,15 @@ An item:
 The Window menu's list of windows comes as items with the role
 `window-list`, one per window, checked for the focused one.
 
+## Keys beyond the menus
+
+`{"type":"key-help","commands":[…],"focused":[…]}`, whole, whenever it
+changes. Each entry is `id`, `title`, `category`, `shortcut` (as in a menu
+item) and `enabled`. `commands` are keys the app answers outside its menus;
+`focused` is what its focused widget answers now. The keyboard reference
+lists them, and nothing can be run through them. The kit sends this from
+`Program::keys` and each widget's `key_help`.
+
 ## What the shell sends
 
 | Message | Meaning | The app answers |

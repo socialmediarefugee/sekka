@@ -263,6 +263,51 @@ launched; **New Window** explicitly launches another instance.
 Selections are recorded in the frecency store (`app:`, `file:`, `cmd:`
 keys), so the palette learns.
 
+## Keyboard reference
+
+Hold ❖ by itself and the shortcuts the keyboard has show over everything on
+the display with the focus: the focused app's on one side, Aizome's on the
+other, under their categories. Letting go closes it. Typing while it's held
+starts a search and keeps it open, until Escape; the `keyboard-reference`
+action, the Toolchest's Keyboard Reference, open it the same way. Other modifiers narrow it to the shortcuts
+they start (⇧ with ❖ held: the ⇧❖ ones). It only shows: a row does nothing.
+The command palette is where commands run.
+
+`reference/catalog.rs` holds no bindings. Aizome's list is the compositor's
+`key-bindings` answer, asked for when the shell connects, when settings
+change and each time it opens. An app's list is the menus it published
+(disabled items stay, greyed); a shortcut the compositor answers first says
+so. An app that publishes no menus gets the window commands the shell's
+fallback menus offer, and a sentence saying that's all Aizome knows.
+
+The compositor decides when a hold is one (`aizome-comp-logic/src/hold.rs`).
+It watches each key on its way and takes none: ❖ tapped, and ❖ with any
+other key or button, go on as they always did. While the reference shows it
+has the keyboard, as an exclusive layer surface, and no binding runs, so
+nothing reaches the app behind it.
+
+What's listed, and how sure it is:
+
+| Source | Coverage |
+|---|---|
+| The compositor's and core's bindings | Complete, as they resolve now |
+| A kit app's menus | Complete |
+| `Program::keys` | What the app declares; an app that declares nothing lists nothing here |
+| The focused widget (`Widget::key_help`) | What the kit's widgets do, as that widget is built; listed under its own heading, and only while it has the focus. A widget an app wrote itself says nothing unless it implements `key_help` |
+| Global shortcuts from apps | Complete for what the compositor accepted through `aizome-portal`, for as long as the session lasts |
+| An app's own keys, with no kit | Not knowable: Wayland has no way to ask |
+
+Third-party apps' menus are not read. AT-SPI was considered and left out:
+key bindings are per-object in its Action interface, so finding them means
+walking a running app's whole accessibility tree, many toolkits leave them
+empty, and nothing else here needs it. The shell's own surfaces (the
+palette's arrows and Tab, say) aren't listed.
+
+A global shortcut needs the person's yes each time an app binds one
+(`aizome-portal --global-shortcuts`). An app must name the key it wants, as
+there's no asking for one yet, and what it's given ends with its portal
+session. The system's chords and those another app holds are refused.
+
 ## Deskbar
 
 At the top right under the bar by default (C2-Desktop): `chrome`, 232pt,

@@ -327,6 +327,10 @@ pub struct Aizome {
     /// Keys whose presses a binding swallowed, so their releases are
     /// swallowed too.
     pub suppressed_keys: HashSet<Keycode>,
+    /// Global shortcuts apps were given, through the portal.
+    pub global_shortcuts: Vec<crate::input::GlobalBinding>,
+    /// Keys down for a global shortcut: who hears them let go.
+    pub global_held: HashMap<Keycode, (u64, String, String)>,
     /// Command-key translation in force for these pressed keys.
     pub translated_keys: HashSet<Keycode>,
     /// The keyboards that type, and whose keymap is in force.
@@ -555,6 +559,8 @@ impl State {
             popup_order: Vec::new(),
             lock: LockState::Unlocked,
             suppressed_keys: HashSet::new(),
+            global_shortcuts: Vec::new(),
+            global_held: HashMap::new(),
             translated_keys: HashSet::new(),
             keyboards,
             idle_inhibitors: HashSet::new(),

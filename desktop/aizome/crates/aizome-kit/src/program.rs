@@ -68,6 +68,13 @@ pub trait Program: Sized + 'static {
     /// What `window` shows now.
     fn view(&self, window: WindowKey) -> Element<Self::Msg>;
 
+    /// Keys the app answers in its own handlers, outside its menus, for
+    /// the keyboard reference. Only a description: they work without
+    /// being listed, and listing one doesn't make it work.
+    fn keys(&self) -> Vec<crate::keyhelp::KeyCommand> {
+        Vec::new()
+    }
+
     /// The app's menus, in the global menu bar.
     fn menus(&self) -> MenuBar<Self::Msg> {
         MenuBar::standard(&self.info())

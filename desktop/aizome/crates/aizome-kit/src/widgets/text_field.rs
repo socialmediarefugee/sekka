@@ -475,6 +475,14 @@ impl FieldWidget {
 }
 
 impl Widget for FieldWidget {
+    fn key_help(&self) -> Vec<crate::keyhelp::KeyHint> {
+        crate::keyhelp::text_field(
+            self.enabled && self.on_change.is_some(),
+            self.on_submit.is_some(),
+            self.search && !self.value.is_empty(),
+        )
+    }
+
     fn name(&self) -> &'static str {
         "text-field"
     }

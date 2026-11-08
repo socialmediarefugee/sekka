@@ -58,6 +58,7 @@ pub enum Msg {
     Bar(WindowKey, BarMsg),
     Deskbar(crate::deskbar::DeskbarMsg),
     Palette(crate::palette::PaletteEvent),
+    Reference(crate::reference::ReferenceEvent),
     Panel(crate::systray::panels::PanelMsg),
     /// The OSD of generation `n` has shown long enough.
     OsdHide(u64),
@@ -151,6 +152,8 @@ pub enum Surface {
     /// Where a drag of its grip would put the Deskbar, at the other edge.
     DeskbarLanding,
     Palette,
+    /// The keyboard reference.
+    Reference,
     Panel,
     Osd,
     Lock {
@@ -258,6 +261,10 @@ pub struct Shell {
     pub banner: Option<u32>,
     pub banner_queue: Vec<u32>,
     pub palette: Option<crate::palette::PaletteState>,
+    /// The keyboard reference, while it shows.
+    pub reference: Option<crate::reference::ReferenceState>,
+    /// The compositor's bindings in force, as it last said.
+    pub key_bindings: Option<Vec<aizome_ipc::KeyBinding>>,
     /// The palette's window between openings, hidden and drawn ahead.
     pub palette_ahead: crate::palette::Ahead,
     pub frecency: aizome_search::frecency::Frecency,
@@ -418,6 +425,8 @@ impl Shell {
             banner: None,
             banner_queue: Vec::new(),
             palette: None,
+            reference: None,
+            key_bindings: None,
             palette_ahead: Default::default(),
             frecency: aizome_search::frecency::Frecency::default(),
             file_index: None,
@@ -926,6 +935,7 @@ impl Shell {
                     log::warn!("{}: {e}", path.display());
                 }
             }
+            Action::KeyboardReference => self.open_reference(true, cx),
             Action::ShowDesktop => {
                 for w in self.wm.windows.values().filter(|w| !w.minimised && w.desk == Some(self.wm.current_desk)) {
                     self.ipc.send(Request::Minimise { id: Some(w.id) });
@@ -1181,6 +1191,7 @@ impl Shell {
                 self.ipc.ask(Request::NightLight { enabled: None, temperature: None }, NIGHT_LIGHT_TAG);
                 // What's shared already (the shell restarted mid-share).
                 self.ipc.ask(Request::Shares, SHARES_TAG);
+                self.ask_key_bindings();
             }
             IpcEvent::Event(e) => {
                 self.wm.apply(&e);
@@ -1192,7 +1203,14 @@ impl Shell {
                         // can follow the current theme without a restart.
                         self.follow_foot(window.pid);
                     }
-                    Event::ConfigChanged => self.reload_settings(),
+                    Event::ConfigChanged => {
+                        self.reload_settings();
+                        self.ask_key_bindings();
+                    }
+                    Event::GlobalShortcutsChanged => self.ask_key_bindings(),
+                    Event::ReferenceModifiers { ctrl, alt, shift, logo } => {
+                        self.reference_modifiers(crate::reference::catalog::Held { ctrl, alt, shift, logo })
+                    }
                     Event::WindowChanged { window } => self.startup_window(&window),
                     Event::Binding { action, pointer, output } => self.binding(&action, pointer, output, cx),
                     Event::Idle { kind } if kind == "lock" => self.lock(cx),
@@ -1215,11 +1233,17 @@ impl Shell {
             IpcEvent::Reply { tag: SHARES_TAG, response: aizome_ipc::Response::Shares { shares } } => {
                 self.shares_changed(shares)
             }
+            IpcEvent::Reply { tag: KEY_BINDINGS_TAG, response: aizome_ipc::Response::KeyBindings { bindings } } => {
+                self.key_bindings = Some(bindings)
+            }
             IpcEvent::Reply { .. } => {}
         }
     }
 
     fn binding(&mut self, action: &str, pointer: Option<(f64, f64)>, output: Option<String>, cx: &mut Cx<Msg>) {
+        if self.reference_binding(action, cx) {
+            return;
+        }
         match action {
             // On the bar of the display with the focus, where the keys are
             // (as the palette opens there), wherever the pointer is.
@@ -1389,6 +1413,7 @@ impl Shell {
             }
             proto::ShellRequest::Dismiss => {
                 self.close_palette(cx);
+                self.close_reference(cx);
                 self.close_panel(cx);
                 for s in self.screens.clone() {
                     if let Some(b) = s.bar {
@@ -1446,6 +1471,7 @@ impl Shell {
             // The bar's open menu, the palette's query, the panel open.
             "menu": self.bar_menu.map(|m| format!("{:?}", m.slot)),
             "palette": self.palette.as_ref().map(|p| p.query.clone()),
+            "keyboard_reference": self.reference.as_ref().map(|r| r.query.clone()),
             "panel": self.panel.as_ref().map(|p| p.widget.name()),
             // The rectangle of the bar it's under (its widget's).
             "panel_under": self.panel.as_ref().map(|p| [p.under.x0, p.under.y0, p.under.x1, p.under.y1]),
@@ -1559,6 +1585,7 @@ impl Program for Shell {
             Msg::Bar(w, m) => self.bar(w, m, cx),
             Msg::Deskbar(m) => self.deskbar_msg(m, cx),
             Msg::Palette(e) => self.palette_event(e, cx),
+            Msg::Reference(e) => self.reference_event(e, cx),
             Msg::Panel(m) => self.panel_msg(m, cx),
             Msg::OsdHide(g) => self.hide_osd(g, cx),
             Msg::Desktop(o, m) => self.desktop_msg(o, m, cx),
@@ -1651,6 +1678,16 @@ impl Program for Shell {
                     let inner = crate::palette::view::view(&self.palette_view_of(p), p.scroll)
                         .map(|m| Msg::Palette(crate::palette::PaletteEvent::Ui(m)));
                     crate::widgets::keys::keys(inner, |k| crate::palette::key_event(k).map(Msg::Palette))
+                }
+                None => aizome_kit::space(0.0),
+            },
+            Some(Surface::Reference) => match self.reference.as_ref().filter(|r| r.window == window) {
+                Some(r) => {
+                    use crate::reference::{ReferenceEvent, key_event, view};
+                    let inner =
+                        view::view(&self.reference_view_of(r), r.size).map(|m| Msg::Reference(ReferenceEvent::Ui(m)));
+                    crate::widgets::keys::focus_keys(inner, |k| key_event(k).map(Msg::Reference))
+                        .id(crate::reference::KEYS)
                 }
                 None => aizome_kit::space(0.0),
             },
@@ -1811,6 +1848,7 @@ pub fn app_sel(app_id: &str) -> AppSel {
 /// The tag of the Night Light question asked at connecting.
 const NIGHT_LIGHT_TAG: u64 = 0x4e49_4748;
 const SHARES_TAG: u64 = 0x5348_4152;
+pub const KEY_BINDINGS_TAG: u64 = 0x4b45_5942;
 
 pub fn layer(opts: LayerOptions, width: f64, height: f64, title: &str) -> WindowSpec {
     let mut s = WindowSpec::layer(opts, width, height);
@@ -1836,6 +1874,7 @@ impl Shell {
         self.sync_tearoffs(cx);
         self.sync_cards(cx);
         self.keep_palette_ahead(cx);
+        self.keep_reference_current();
         if let Some(screen) = self.primary().cloned() {
             let model = self.bar_model(&screen);
             let theme = cx.theme().clone();

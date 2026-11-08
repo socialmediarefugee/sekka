@@ -194,6 +194,7 @@ impl<P: Program> Runtime<P> {
                 break;
             }
         }
+        self.note_focus_help(platform);
     }
 
     /// View `win` again (with its sheets) and put it in place.
@@ -254,17 +255,41 @@ impl<P: Program> Runtime<P> {
     /// Ask the program for its menus again; publish them if they changed.
     pub fn refresh_menus(&mut self, platform: &mut dyn Platform) {
         self.core.menubar = self.program.menus().into_specs();
+        self.core.key_commands = self.program.keys();
         if self.shell.is_some() {
             let published = crate::shell::published(&self.core);
-            let h = hash_of(&serde_json::to_string(&published).unwrap_or_default());
+            let help = crate::shell::key_help(&self.core);
+            let h = hash_of(&(
+                serde_json::to_string(&published).unwrap_or_default(),
+                serde_json::to_string(&help).unwrap_or_default(),
+            ));
             if h != self.menus_published {
                 self.menus_published = h;
-                // A burst of changes goes out once.
-                if !self.core.timers.values().any(|t| matches!(t, TimerUse::Menus)) {
-                    let token = platform.set_timer(Duration::from_millis(40), false);
-                    self.core.timers.insert(token, TimerUse::Menus);
-                }
+                self.publish_soon(platform);
             }
+        }
+    }
+
+    /// A burst of changes goes out once.
+    fn publish_soon(&mut self, platform: &mut dyn Platform) {
+        if !self.core.timers.values().any(|t| matches!(t, TimerUse::Menus)) {
+            let token = platform.set_timer(Duration::from_millis(40), false);
+            self.core.timers.insert(token, TimerUse::Menus);
+        }
+    }
+
+    /// The focus may have moved, with no update to say so: what the
+    /// reference lists for it follows. With no window holding the keyboard
+    /// (the reference itself has it) what was true stays.
+    fn note_focus_help(&mut self, platform: &mut dyn Platform) {
+        if self.shell.is_none() {
+            return;
+        }
+        if let Some(now) = self.core.focused_key_help()
+            && now != self.core.focus_help
+        {
+            self.core.focus_help = now;
+            self.publish_soon(platform);
         }
     }
 
@@ -273,6 +298,7 @@ impl<P: Program> Runtime<P> {
         if let Some(shell) = &mut self.shell {
             let menus = crate::shell::published(&self.core);
             shell.send_menus(menus);
+            shell.send_key_help(crate::shell::key_help(&self.core));
         }
     }
 
@@ -812,8 +838,11 @@ impl<P: Program> sidestep_ui::Handler for Glue<P> {
                 core.pinch(win, position, 1.0 + magnification, phase, &mut p);
             }
             WindowEvent::StateChanged(s) => {
-                let state =
-                    crate::program::WindowState { fullscreen: s.fullscreen, maximized: s.maximized, suspended: s.suspended };
+                let state = crate::program::WindowState {
+                    fullscreen: s.fullscreen,
+                    maximized: s.maximized,
+                    suspended: s.suspended,
+                };
                 rt.window_state(win, state, &mut p);
                 return;
             }

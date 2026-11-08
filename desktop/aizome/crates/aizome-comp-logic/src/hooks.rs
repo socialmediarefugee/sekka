@@ -39,6 +39,7 @@ pub static VTABLE: LogicVTable = LogicVTable {
     pointer_button,
     pointer_axis,
     touch_down,
+    keyboard_removed,
     scene,
     window_bounds,
     request,
@@ -89,6 +90,7 @@ fn save(st: &mut State) -> Result<Vec<u8>, String> {
 }
 
 fn quiesce(st: &mut State) {
+    crate::hold::cancel(st);
     crate::overlays::close_all(st);
     let l = st.lg.m();
     l.interactive = Default::default();
@@ -214,6 +216,10 @@ fn decide_key(st: &mut State, ev: &KeyEvent<'_>) -> KeyDecision {
     st.decide_key(ev)
 }
 
+fn keyboard_removed(st: &mut State) {
+    crate::hold::cancel(st);
+}
+
 fn key_action(st: &mut State) {
     if let Some(a) = st.lg.m().pending_action.take() {
         st.run_action(a);
@@ -276,11 +282,13 @@ fn request(st: &mut State, req: &Request) -> Option<Response> {
 /// Timer tokens: the kind in the high half.
 pub const TIMER_MARKING: u64 = 1 << 32;
 pub const TIMER_SLOW_KEY: u64 = 2 << 32;
+pub const TIMER_HOLD: u64 = 3 << 32;
 
 fn timer(st: &mut State, token: u64) {
     match token & !0xffff_ffff {
         TIMER_MARKING => crate::overlays::marking::pause_over(st, token & 0xffff_ffff),
         TIMER_SLOW_KEY => st.slow_key_counted((token & 0xffff_ffff) as u32),
+        TIMER_HOLD => crate::hold::timer(st, (token & 0xffff_ffff) as u32),
         _ => {}
     }
     publish(st);
@@ -293,6 +301,7 @@ fn settings_changed(st: &mut State, old: &Settings) {
 
 fn loop_iteration(st: &mut State) {
     crate::overlays::close_for_lock(st);
+    crate::hold::close_for_lock(st);
     crate::actions::flush_ipc_events(st);
     crate::scales::refresh(st);
     st.az.labels.gc();

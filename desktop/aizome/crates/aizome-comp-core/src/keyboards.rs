@@ -172,6 +172,10 @@ impl State {
                 *d = None;
             }
         }
+        self.global_all_released();
+        if self.lg.healthy() {
+            self.lg_call((), |vt, st| (vt.keyboard_removed)(st));
+        }
     }
 
     /// A key from `device` (none: from IPC) is on its way: the keymap
