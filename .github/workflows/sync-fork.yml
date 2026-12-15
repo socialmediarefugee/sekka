@@ -1,0 +1,29 @@
+name: Sync Fork
+on:
+  schedule:
+    - cron: '0 7 * * *'  # daily at 07:00 UTC
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Sync main
+        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.1
+        with:
+          target_sync_branch: main
+          target_repo_token: ${{ secrets.GITHUB_TOKEN }}
+          upstream_sync_branch: main
+          upstream_sync_repo: bitemyapp/sekka
+
+      - name: Sync nightly
+        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.1
+        with:
+          target_sync_branch: nightly
+          target_repo_token: ${{ secrets.GITHUB_TOKEN }}
+          upstream_sync_branch: nightly
+          upstream_sync_repo: bitemyapp/sekka   
