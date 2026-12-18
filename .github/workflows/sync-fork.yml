@@ -13,7 +13,7 @@ jobs:
           ref: main
 
       - name: Sync main
-        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.1
+        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.3
         with:
           target_sync_branch: main
           target_repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -21,9 +21,9 @@ jobs:
           upstream_sync_repo: bitemyapp/sekka
 
       - name: Sync nightly
-        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.1
+        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.3
         with:
           target_sync_branch: nightly
           target_repo_token: ${{ secrets.GITHUB_TOKEN }}
           upstream_sync_branch: nightly
-          upstream_sync_repo: bitemyapp/sekka   
+          upstream_sync_repo: bitemyapp/sekka
