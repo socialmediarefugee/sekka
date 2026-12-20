@@ -341,6 +341,92 @@ match their letters, soft hyphens are skipped, and case is ignored unless
 asked. Hits come as rectangles, one for each line they cross, and step in
 document order.
 
+## Page appearance and color-vision accessibility
+
+Shiori provides non-destructive display transformations (`appearance.rs`)
+applied strictly at the presentation layer over rendered raster tiles. The
+underlying PDF file, embedded resources, text extraction (`pdftext.rs`),
+links, search, and worker tile rendering are never modified.
+
+### Switching modes and persistence
+
+- **Page Appearance** (`Original`, the default, or `Dark`): switch from the
+  toolbar's Moon toggle button (`⇧❖D`) or **View ▸ Page Appearance**.
+- **Protan Color Assist** (`Off (0%)`, `Mild (40%)`, `Moderate (70%)`,
+  `Strong (100%)`): independently configurable from the toolbar's Eye control
+  or **View ▸ Protan Color Assist**. Clicking the toolbar control (or pressing
+  `⇧⌥❖P`) cycles through `Off → Mild → Moderate → Strong → Off`, right-clicking
+  it opens the direct level menu, and `⌥❖P` toggles between `Off` and the last
+  active intensity for immediate comparison. Whenever the intensity is above
+  `0%`, the toolbar control expands into a protan-accessible high-contrast
+  indigo-blue (`selection` / `on_selection`, along the intact S-cone axis)
+  active indicator showing the explicit percentage (`Protan 40%` / `70%` /
+  `100%`) and a 3-bar ascending strength meter so cycling and active status
+  remain unmistakable without relying on red/green cues.
+- Global preferences persist atomically in
+  `$XDG_CONFIG_HOME/aizome/shiori.json` (`settings.rs`); missing or unreadable
+  files fall back to defaults (`Original`, `Off`). Each open document also
+  carries an optional per-document override slot (`Doc::appearance_override`)
+  for future per-document overrides.
+
+### Dark reading transformation
+
+Dark mode avoids naive `255 - c` RGB inversion. Instead, for each pixel:
+
+1. Decode sRGB channels to linear RGB (IEC 61966-2-1).
+2. Compute Rec. 709 perceptual luminance `Y = 0.2126 R + 0.7152 G + 0.0722 B`.
+3. Map `Y` to perceptual lightness `L_in` and reverse it into the muted
+   reading range from `#090B0E` (near-black paper) to `#C8CCD2` (muted light
+   text), preserving intermediate contrast and antialiased stroke weight.
+4. Neutral grays (`R == G == B`, the bulk of text and paper) take a direct
+   lookup-table fast path along the `#090B0E`..`#C8CCD2` cool slate ramp.
+   Chromatic pixels retain their hue while mapping to the reversed target
+   luminance, gamut-clamped and softly damped (80% chroma) so colored links,
+   diagrams, and chart series stay distinguishable without glowing harshly.
+5. Transparent and semi-transparent pixels preserve their alpha channel.
+
+Because `hayro` rasterizes pages into composited RGBA tiles rather than
+separate image and vector planes, this raster-level transformation also
+reverses the lightness of embedded photographs and illustrations.
+
+### Presentation caching, stand-ins, and overlays
+
+- `Doc::tiles` always retains unmodified original worker tiles.
+- When a non-original appearance is active, `Doc::styled_tiles` caches
+  transformed presentation `Image`s lazily and in parallel across visible
+  tiles and sidebar thumbnails, pruning entries alongside LRU evictions and
+  clearing immediately on mode changes. Switching back to `Original` does zero
+  pixel work and requires no worker re-rendering.
+- Zoom stand-ins (`standin.rs`) scale from original tiles and transform each
+  band in place on the same worker threads, so neither tiles nor stand-ins
+  flash stale white paper.
+- On dark pages, search hits and text selection switch from `BlendMode::Multiply`
+  (which disappears over `#090B0E`) to translucent `BlendMode::Normal` fills
+  so highlights and selections remain clearly visible without obscuring light
+  text. Application chrome (toolbar, menus, sidebar, dialogs) is never altered
+  by page appearance.
+
+### Protan-type color-vision assistance (daltonization)
+
+Color-vision *simulation* models how colors appear under a deficiency;
+*daltonization* transforms colors to improve distinguishability for the
+affected viewer. Shiori's **Protan Color Assist** is a daltonization aid, not
+a simulation filter:
+
+- In linear RGB, it estimates the L-cone signal lost under the
+  physiologically-based protan model of Machado, Oliveira, and Fernandes
+  (2009) (*IEEE TVCG* 15(6), 1291–1298) and redistributes that error primarily
+  into the intact S-cone (blue) channel with moderate M-cone lift (a
+  Fidaner-style error projection tuned to separate red/green confusion pairs
+  without collapsing reds onto saturated blues).
+- Neutral paper and grayscale text produce zero error and remain invariant.
+- When combined with Dark mode, protan assistance runs on the dark-mapped
+  linear RGB pixels so the correction operates on the colors actually
+  presented to the viewer.
+- Limitations: daltonization is a heuristic perceptual aid, not a universal
+  correction; individual perception varies across anomalous trichromacy and
+  dichromacy, and shifting red/green hues alters photographic realism.
+
 ## Testing
 
 `cargo test -p aizome-shiori`: the geometry, text and protocol alone,

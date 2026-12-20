@@ -18,6 +18,7 @@ use aizome_shiori::engine::{Event, Failure};
 use aizome_shiori::layout::Zoom;
 use aizome_shiori::places::Places;
 use aizome_shiori::protocol::{Job, Reply, TileKey};
+use aizome_shiori::settings::Prefs;
 use aizome_shiori::text::{Caret, Selection};
 
 struct Rig {
@@ -29,6 +30,7 @@ fn app(dir: &Path, open: &[&str]) -> Shiori {
     let mut app = Shiori::new();
     app.worker = common::worker();
     app.places = Places::load(dir.join("places.json"));
+    app.prefs = Prefs::load(dir.join("prefs.json"));
     app.dry_run = true;
     app.initial = open.iter().map(|n| dir.join(n)).collect();
     app
@@ -903,5 +905,518 @@ fn get_info_says_when_it_was_made() {
     let texts = r.h.texts(sheet);
     for t in ["Created", "2026-10-28 09:30", "Modified", "2026-10-29 10:15"] {
         assert!(texts.iter().any(|s| s == t), "no {t} in {texts:?}");
+    }
+}
+
+/// Sample a single RGBA pixel from a rendered window image at view coordinates.
+fn pixel_at(img: &Image, p: Point) -> [u8; 4] {
+    let (w, _) = img.pixel_size();
+    let px = img.to_rgba8().unwrap();
+    let o = (p.y.round() as usize * w as usize + p.x.round() as usize) * 4;
+    [px[o], px[o + 1], px[o + 2], px[o + 3]]
+}
+
+#[test]
+fn dark_appearance_switches_immediately_keeps_state_and_isolates_ui_chrome() {
+    use aizome_shiori::appearance::{DARK_BG, PageAppearance, PageMode};
+    // Use Day theme so any accidental darkening of toolbar chrome is immediately obvious.
+    let dir = common::scratch("dark-switch");
+    let pdf_bytes = common::sample();
+    common::write(&dir, "sample.pdf", &pdf_bytes);
+    let mut r = rig_in(dir, ThemeChoice::Day, &["sample.pdf"]);
+    let w = r.h.window();
+    let orig_pid = doc(&r).engine.as_ref().and_then(|e| e.pid());
+    let orig_scroll = doc(&r).scroll;
+    let orig_zoom = doc(&r).zoom;
+    let orig_frame = r.h.render(w, 1.0).to_rgba8().unwrap();
+
+    // Sample a blank margin on page 1 and the toolbar background before toggling.
+    let paper_pt = view_point(&r, 0, (450.0, 260.0));
+    let toolbar_pt = Point::new(450.0, 14.0);
+    let orig_img = r.h.render(w, 1.0);
+    let orig_paper = pixel_at(&orig_img, paper_pt);
+    let orig_toolbar = pixel_at(&orig_img, toolbar_pt);
+    assert!(orig_paper[0] > 245 && orig_paper[1] > 245 && orig_paper[2] > 245, "expected white paper: {orig_paper:?}");
+    assert!(orig_toolbar[0] > 180 && orig_toolbar[1] > 180, "expected light Day toolbar: {orig_toolbar:?}");
+
+    // Click the toolbar Dark Pages toggle button, then move pointer off it so no tooltip overlays the page.
+    let toggle = r.h.find_id(w, "page-appearance").expect("page appearance toolbar button");
+    r.h.click(w, toggle.center());
+    r.h.move_to(w, Point::new(2.0, 2.0));
+    assert_eq!(r.h.program().prefs.appearance, PageAppearance::DARK);
+    // Mode change must NOT restart the worker, request redraws, or disturb scroll/zoom.
+    assert_eq!(doc(&r).engine.as_ref().and_then(|e| e.pid()), orig_pid);
+    assert!(doc(&r).sent.is_empty(), "switching to dark mode asked worker to re-render: {:?}", doc(&r).sent);
+    assert_eq!(doc(&r).scroll, orig_scroll);
+    assert_eq!(doc(&r).zoom, orig_zoom);
+
+    let dark_img = r.h.render(w, 1.0);
+    let dark_paper = pixel_at(&dark_img, paper_pt);
+    assert_eq!(&dark_paper[..3], &DARK_BG, "dark paper mismatch: {dark_paper:?}");
+    // Toolbar chrome in Day theme must remain light (untouched by dark page mode).
+    let dark_toolbar = pixel_at(&dark_img, toolbar_pt);
+    assert_eq!(dark_toolbar, orig_toolbar, "toolbar chrome was altered by page appearance");
+
+    // Text on page 1 must be muted light ink on near-black paper.
+    let (a, _) = text_span(&r, 0, "Shiori");
+    let pa = view_point(&r, 0, a);
+    let (iw, _) = dark_img.pixel_size();
+    let dpx = dark_img.to_rgba8().unwrap();
+    let mut light_ink = 0usize;
+    for y in (pa.y as i64 - 8)..(pa.y as i64 + 8) {
+        for x in (pa.x as i64 - 8)..(pa.x as i64 + 8) {
+            let o = (y as usize * iw as usize + x as usize) * 4;
+            if dpx[o] > 140 && dpx[o] < 225 && dpx[o + 1] > 140 && dpx[o + 2] > 140 {
+                light_ink += 1;
+            }
+        }
+    }
+    assert!(light_ink > 4, "no muted light ink found on dark page near {pa:?}");
+
+    // Switch back to Original in place: page area pixels must match original bit-for-bit.
+    r.h.send(Msg::SetPageMode(PageMode::Original));
+    assert_eq!(r.h.program().prefs.appearance, PageAppearance::ORIGINAL);
+    assert!(doc(&r).sent.is_empty());
+    assert_eq!(doc(&r).scroll, orig_scroll);
+    let restored_img = r.h.render(w, 1.0);
+    let restored = restored_img.to_rgba8().unwrap();
+    let pages_rect = r.h.find_id(w, "pages").expect("pages rect");
+    let (rw, _) = restored_img.pixel_size();
+    let mut diffs = 0usize;
+    for y in (pages_rect.y0 as usize)..(pages_rect.y1 as usize) {
+        for x in (pages_rect.x0 as usize)..(pages_rect.x1 as usize) {
+            let o = (y * rw as usize + x) * 4;
+            if restored[o..o + 4] != orig_frame[o..o + 4] {
+                diffs += 1;
+            }
+        }
+    }
+    assert_eq!(diffs, 0, "Original mode differed from original page rendering in {diffs} pixels");
+
+    // Re-enable Dark mode via shortcut/toggle and navigate to rotated page 4 (/Rotate 90).
+    r.h.send(Msg::ToggleDarkPage);
+    r.h.send(Msg::GoPage(w, 3));
+    settle(&mut r);
+    let p4_img = r.h.render(w, 1.0);
+    let p4_paper = pixel_at(&p4_img, view_point(&r, 3, (200.0, 200.0)));
+    assert_eq!(&p4_paper[..3], &DARK_BG, "rotated page 4 paper not dark: {p4_paper:?}");
+
+    // Underlying PDF file on disk must be completely untouched.
+    assert_eq!(std::fs::read(r.dir.join("sample.pdf")).unwrap(), pdf_bytes);
+}
+
+#[test]
+fn dark_appearance_zoom_standins_and_thumbnails_stay_consistent() {
+    use aizome_shiori::appearance::{DARK_BG, PageMode};
+    use aizome_shiori::pages::{Drawing, pages_of};
+
+    let mut r = rig("dark-zoom-thumbs", &[("sample.pdf", common::sample())], &["sample.pdf"]);
+    let w = r.h.window();
+    // Switch sidebar to Pages (thumbnails) tab so thumbnails are visible and rendered.
+    r.h.send(Msg::SidebarTab(w, 0));
+    settle(&mut r);
+    r.h.send(Msg::SetPageMode(PageMode::Dark));
+    let _ = r.h.render(w, 1.0);
+
+    // Every cached thumbnail presented in dark mode must have near-black paper, not white.
+    let d = doc(&r);
+    let pw = (aizome_shiori::app::PREVIEW * d.scale).round() as u32;
+    let thumb_key = d.layout.preview(0, pw);
+    let orig_thumb = d.tiles.get(&thumb_key).expect("original thumbnail cached");
+    let dark_thumb = d.display_tile(&thumb_key, r.h.program().prefs.appearance).expect("dark thumbnail");
+    let sample_corner = |img: &Image| {
+        let px = img.premultiplied_pixels().unwrap();
+        let (tw, th) = img.pixel_size();
+        let o = (((th - 2) * tw + (tw - 2)) * 4) as usize;
+        [px[o], px[o + 1], px[o + 2]]
+    };
+    assert_eq!(sample_corner(orig_thumb), [255, 255, 255], "original tile cache was mutated");
+    assert_eq!(sample_corner(&dark_thumb), DARK_BG, "dark thumbnail was not darkened");
+
+    // Zoom in: BEFORE worker finishes drawing new zoom tiles, stand-ins must already be dark!
+    r.h.send(Msg::ZoomIn);
+    let standin_tiles: Vec<_> = {
+        let p = r.h.program();
+        pages_of(p, &p.docs[0]).shown.iter().flat_map(|pd| pd.tiles.clone()).collect()
+    };
+    let mut checked_standin = false;
+    for (_, drawing) in &standin_tiles {
+        if let Drawing::StandIn { image, .. } = drawing {
+            let px = image.premultiplied_pixels().unwrap();
+            // No pure white paper pixels should flash in dark stand-ins.
+            let bright_white = px.as_chunks::<4>().0.iter().filter(|c| c[0] > 240 && c[1] > 240 && c[2] > 240).count();
+            assert_eq!(bright_white, 0, "stale white pixels flashed in dark stand-in");
+            checked_standin = true;
+        }
+    }
+    assert!(checked_standin, "expected at least one stand-in tile immediately after zoom");
+
+    // After worker settles, exact tiles at the new zoom must also be dark.
+    settle(&mut r);
+    let zoomed_img = r.h.render(w, 1.0);
+    let zoomed_paper = pixel_at(&zoomed_img, view_point(&r, 0, (450.0, 260.0)));
+    assert_eq!(&zoomed_paper[..3], &DARK_BG, "zooming restored stale white tile: {zoomed_paper:?}");
+
+    // Switch back to Original while zoomed: tiles and thumbnails immediately show light paper again.
+    r.h.send(Msg::SetPageMode(PageMode::Original));
+    let light_img = r.h.render(w, 1.0);
+    let light_paper = pixel_at(&light_img, view_point(&r, 0, (450.0, 260.0)));
+    assert_eq!(&light_paper[..3], &[255, 255, 255], "stale dark tile remained after returning to Original");
+}
+
+#[test]
+fn dark_appearance_preserves_overlays_selection_find_links_and_annotations() {
+    use aizome_shiori::appearance::{DARK_BG, PageMode};
+
+    let pdf_bytes = common::rich_fixture();
+    let mut r = rig("dark-overlays", &[("rich.pdf", pdf_bytes.clone())], &["rich.pdf"]);
+    let w = r.h.window();
+    r.h.send(Msg::SetPageMode(PageMode::Dark));
+    let _ = r.h.render(w, 1.0);
+
+    // 1. Visible annotation (/Subtype /Stamp with /AP appearance stream at [72, 340, 192, 380]
+    //    in PDF coords -> y = 792 - 380..792 - 340 = 412..452 from top).
+    let annot_center = view_point(&r, 0, (132.0, 432.0));
+    let before_find = r.h.render(w, 1.0);
+    let annot_px = pixel_at(&before_find, annot_center);
+    assert_ne!(&annot_px[..3], &DARK_BG, "annotation appearance disappeared into dark background: {annot_px:?}");
+
+    // 2. Search highlight must be visibly distinguishable against dark paper.
+    let (needle_a, needle_b) = text_span(&r, 0, "needle");
+    r.h.command(w, 'f');
+    r.h.type_text(w, "needle");
+    r.h.advance(Duration::from_millis(250));
+    settle(&mut r);
+    assert_eq!(doc(&r).find.as_ref().map(|f| f.count()), Some(2));
+    let find_img = r.h.render(w, 1.0);
+    // Check pixels across the search hit box: warm amber highlight must raise red channel well above DARK_BG.
+    let p_hit = view_point(&r, 0, ((needle_a.0 + needle_b.0) / 2.0, needle_a.1));
+    let (iw, _) = find_img.pixel_size();
+    let fpx = find_img.to_rgba8().unwrap();
+    let mut highlighted = 0usize;
+    for y in (p_hit.y as i64 - 6)..(p_hit.y as i64 + 6) {
+        for x in (p_hit.x as i64 - 16)..(p_hit.x as i64 + 16) {
+            let o = (y as usize * iw as usize + x as usize) * 4;
+            if fpx[o] > 90 && fpx[o] > fpx[o + 2] + 35 {
+                highlighted += 1;
+            }
+        }
+    }
+    assert!(highlighted > 20, "search hit highlight not visible on dark page (count={highlighted})");
+    r.h.send(Msg::FindClose(w));
+
+    // 3. Text selection works, copies exact original text, and is visibly highlighted on dark paper.
+    let (sa, sb) = text_span(&r, 0, "Vector Diagrams");
+    let from = view_point(&r, 0, (sa.0 - 3.0, sa.1));
+    let to = view_point(&r, 0, (sb.0 + 3.0, sb.1));
+    r.h.drag(w, from, to, 6);
+    settle(&mut r);
+    r.h.command(w, 'c');
+    assert_eq!(r.h.platform.clipboard.as_deref(), Some("Vector Diagrams"));
+    let sel_img = r.h.render(w, 1.0);
+    let sel_mid = view_point(&r, 0, ((sa.0 + sb.0) / 2.0, sa.1));
+    let spx = sel_img.to_rgba8().unwrap();
+    let (sw, _) = sel_img.pixel_size();
+    let mut sel_tinted = 0usize;
+    for y in (sel_mid.y as i64 - 5)..(sel_mid.y as i64 + 5) {
+        for x in (sel_mid.x as i64 - 20)..(sel_mid.x as i64 + 20) {
+            let o = (y as usize * sw as usize + x as usize) * 4;
+            let diff = (i32::from(spx[o]) - i32::from(DARK_BG[0])).abs()
+                + (i32::from(spx[o + 1]) - i32::from(DARK_BG[1])).abs()
+                + (i32::from(spx[o + 2]) - i32::from(DARK_BG[2])).abs();
+            if diff > 40 {
+                sel_tinted += 1;
+            }
+        }
+    }
+    assert!(sel_tinted > 30, "selection overlay not visible on dark page");
+
+    // 4. Link annotation navigates to embedded photo page (page 2), and page 3 mixed backgrounds render cleanly.
+    let (la, _) = text_span(&r, 0, "Jump to photo page");
+    r.h.click(w, view_point(&r, 0, la));
+    settle(&mut r);
+    assert_eq!(doc(&r).current_page(), 1);
+    let photo_img = r.h.render(w, 1.0);
+    // Verify embedded photo region is rendered and transformed (not blank paper).
+    let photo_px = pixel_at(&photo_img, view_point(&r, 1, (250.0, 310.0)));
+    assert_ne!(&photo_px[..3], &DARK_BG, "embedded photo missing on page 2: {photo_px:?}");
+
+    // Navigate to page 3 (mixed light panel + dark banner with white text).
+    r.h.send(Msg::GoPage(w, 2));
+    settle(&mut r);
+    let p3_img = r.h.render(w, 1.0);
+    // Light shaded panel (0.92 gray) becomes dark gray (> DARK_BG, < 100);
+    // dark banner (0.10, 0.12, 0.16) becomes light muted slate (> 140).
+    let light_panel_px = pixel_at(&p3_img, view_point(&r, 2, (400.0, 120.0)));
+    let dark_banner_px = pixel_at(&p3_img, view_point(&r, 2, (450.0, 340.0)));
+    assert!(
+        light_panel_px[1] > DARK_BG[1] && light_panel_px[1] < 80,
+        "light panel unexpected in dark mode: {light_panel_px:?}"
+    );
+    assert!(dark_banner_px[1] > 120, "dark banner unexpected in dark mode: {dark_banner_px:?}");
+
+    // Underlying PDF bytes remain untouched.
+    assert_eq!(std::fs::read(r.dir.join("rich.pdf")).unwrap(), pdf_bytes);
+}
+
+#[test]
+fn appearance_and_protan_preferences_persist_across_restarts() {
+    use aizome_shiori::appearance::{DARK_BG, PageAppearance, PageMode, ProtanAssist};
+
+    let mut r = rig("prefs-persist", &[("sample.pdf", common::sample())], &["sample.pdf"]);
+    let w = r.h.window();
+    r.h.send(Msg::SetPageMode(PageMode::Dark));
+    r.h.send(Msg::SetProtanAssist(ProtanAssist::Strong));
+    settle(&mut r);
+    assert_eq!(r.h.program().prefs.appearance, PageAppearance { mode: PageMode::Dark, protan: ProtanAssist::Strong });
+    r.h.request_close(w);
+    let dir = r.dir.clone();
+    drop(r);
+
+    // Fresh Shiori launch reading the same preferences directory.
+    let mut r = rig_in(dir, ThemeChoice::Night, &["sample.pdf"]);
+    let w = r.h.window();
+    assert_eq!(r.h.program().prefs.appearance, PageAppearance { mode: PageMode::Dark, protan: ProtanAssist::Strong });
+    let img = r.h.render(w, 1.0);
+    let paper = pixel_at(&img, view_point(&r, 0, (450.0, 260.0)));
+    assert!(
+        (i32::from(paper[0]) - i32::from(DARK_BG[0])).abs() <= 4
+            && (i32::from(paper[1]) - i32::from(DARK_BG[1])).abs() <= 4
+            && (i32::from(paper[2]) - i32::from(DARK_BG[2])).abs() <= 4,
+        "persisted dark paper not applied on restart: {paper:?}"
+    );
+
+    // Toggle protan assist off and back on: restores Strong (remembered last_protan)
+    // without touching Dark mode.
+    r.h.send(Msg::ToggleProtanAssist);
+    assert_eq!(r.h.program().prefs.appearance, PageAppearance { mode: PageMode::Dark, protan: ProtanAssist::Off });
+    r.h.send(Msg::ToggleProtanAssist);
+    assert_eq!(r.h.program().prefs.appearance, PageAppearance { mode: PageMode::Dark, protan: ProtanAssist::Strong });
+}
+
+#[test]
+fn protan_assist_operates_independently_across_intensities_on_colored_diagrams() {
+    use aizome_shiori::appearance::{PageMode, ProtanAssist};
+
+    let mut r = rig("protan-diagram", &[("rich.pdf", common::rich_fixture())], &["rich.pdf"]);
+    let w = r.h.window();
+    // Red bar is at PDF [72..212, 520..620] -> page top-down y = 172..272, center (142, 222).
+    // Green bar is at PDF [240..380, 520..620] -> center (310, 222).
+    // White paper margin at (450, 120).
+    let red_pt = view_point(&r, 0, (142.0, 222.0));
+    let green_pt = view_point(&r, 0, (310.0, 222.0));
+    let paper_pt = view_point(&r, 0, (450.0, 120.0));
+
+    let img_orig = r.h.render(w, 1.0);
+    let orig_red = pixel_at(&img_orig, red_pt);
+    let orig_green = pixel_at(&img_orig, green_pt);
+    let orig_paper = pixel_at(&img_orig, paper_pt);
+    assert_eq!(&orig_paper[..3], &[255, 255, 255]);
+
+    // Step through Mild -> Moderate -> Strong on Original light paper.
+    let mut prev_red_b = orig_red[2];
+    for assist in [ProtanAssist::Mild, ProtanAssist::Moderate, ProtanAssist::Strong] {
+        r.h.send(Msg::SetProtanAssist(assist));
+        let img = r.h.render(w, 1.0);
+        // White paper must stay pure white.
+        assert_eq!(pixel_at(&img, paper_pt), orig_paper, "white paper shifted under {assist:?}");
+        let red = pixel_at(&img, red_pt);
+        let green = pixel_at(&img, green_pt);
+        // Protan daltonization shifts lost red signal into blue channel monotonically.
+        assert!(red[2] > prev_red_b + 15, "{assist:?}: expected red blue channel to grow ({prev_red_b} -> {})", red[2]);
+        // Red and green bars remain strongly distinct in blue channel.
+        assert!(red[2] > green[2] + 30, "{assist:?}: red={red:?} green={green:?}");
+        prev_red_b = red[2];
+    }
+
+    // Enabling Dark mode preserves ProtanAssist::Strong independently.
+    r.h.send(Msg::SetPageMode(PageMode::Dark));
+    assert_eq!(r.h.program().prefs.appearance.mode, PageMode::Dark);
+    assert_eq!(r.h.program().prefs.appearance.protan, ProtanAssist::Strong);
+    let dark_protan_img = r.h.render(w, 1.0);
+    let dp_red = pixel_at(&dark_protan_img, red_pt);
+    let dp_green = pixel_at(&dark_protan_img, green_pt);
+
+    // Turning Protan off keeps Dark mode enabled and changes colored bar pixels immediately.
+    r.h.send(Msg::SetProtanAssist(ProtanAssist::Off));
+    assert_eq!(r.h.program().prefs.appearance.mode, PageMode::Dark);
+    let dark_only_img = r.h.render(w, 1.0);
+    let do_red = pixel_at(&dark_only_img, red_pt);
+    let do_green = pixel_at(&dark_only_img, green_pt);
+    assert_ne!(dp_red, do_red, "protan assist had no effect on red bar in dark mode");
+    assert_ne!(dp_green, do_green, "protan assist had no effect on green bar in dark mode");
+    let _ = orig_green;
+}
+
+#[test]
+fn dark_appearance_updates_multiple_documents_on_toggle_and_resize() {
+    use aizome_shiori::appearance::{DARK_BG, PageMode};
+
+    let mut r = rig("dark-multi", &[("a.pdf", common::sample()), ("b.pdf", common::long(3))], &["a.pdf", "b.pdf"]);
+    let windows = r.h.windows();
+    assert_eq!(windows.len(), 2);
+
+    // Toggle Dark mode: BOTH open document windows update immediately.
+    r.h.send(Msg::ToggleDarkPage);
+    assert_eq!(r.h.program().prefs.appearance.mode, PageMode::Dark);
+    for (idx, &w) in windows.iter().enumerate() {
+        let img = r.h.render(w, 1.0);
+        let d = r.h.program().doc(w).unwrap();
+        let p = d.layout.to_doc(0, (450.0, 260.0));
+        let origin = r.h.find_id(w, "pages").unwrap().origin();
+        let pt = Point::new(p.x - d.scroll.0 + origin.x, p.y - d.scroll.1 + origin.y);
+        let px = pixel_at(&img, pt);
+        assert_eq!(&px[..3], &DARK_BG, "window {idx} did not switch to dark paper: {px:?}");
+    }
+
+    // Resize the second window while in Dark mode and verify fresh tiles stay dark.
+    let w1 = windows[1];
+    r.h.resize(w1, Size::new(1120.0, 820.0));
+    settle(&mut r);
+    let img = r.h.render(w1, 1.0);
+    let d = r.h.program().doc(w1).unwrap();
+    let p = d.layout.to_doc(0, (450.0, 260.0));
+    let origin = r.h.find_id(w1, "pages").unwrap().origin();
+    let px = pixel_at(&img, Point::new(p.x - d.scroll.0 + origin.x, p.y - d.scroll.1 + origin.y));
+    assert_eq!(&px[..3], &DARK_BG, "resized window lost dark appearance: {px:?}");
+}
+
+#[test]
+fn protan_toolbar_indicator_is_visible_and_distinct_under_protanopia() {
+    use aizome_shiori::appearance::{ProtanAssist, linear_to_srgb_exact, simulate_protan_linear, srgb_to_linear_exact};
+
+    /// Simulate complete protanopia (Machado 2009 severity=1.0) on an sRGB pixel.
+    fn protan_sim(px: [u8; 4]) -> [u8; 3] {
+        let lin = [
+            srgb_to_linear_exact(f32::from(px[0]) / 255.0),
+            srgb_to_linear_exact(f32::from(px[1]) / 255.0),
+            srgb_to_linear_exact(f32::from(px[2]) / 255.0),
+        ];
+        let sim = simulate_protan_linear(lin, 1.0);
+        [
+            (linear_to_srgb_exact(sim[0]) * 255.0).round() as u8,
+            (linear_to_srgb_exact(sim[1]) * 255.0).round() as u8,
+            (linear_to_srgb_exact(sim[2]) * 255.0).round() as u8,
+        ]
+    }
+
+    fn sim_dist(a: [u8; 3], b: [u8; 3]) -> i32 {
+        (i32::from(a[0]) - i32::from(b[0])).abs()
+            + (i32::from(a[1]) - i32::from(b[1])).abs()
+            + (i32::from(a[2]) - i32::from(b[2])).abs()
+    }
+
+    /// Crop protan-simulated RGB pixels for `rect` from `img`.
+    fn simulated_region(img: &Image, rect: Rect) -> Vec<[u8; 3]> {
+        let (iw, ih) = img.pixel_size();
+        let px = img.to_rgba8().unwrap();
+        let x0 = (rect.x0.floor().max(0.0) as u32).min(iw);
+        let y0 = (rect.y0.floor().max(0.0) as u32).min(ih);
+        let x1 = (rect.x1.ceil().max(0.0) as u32).min(iw);
+        let y1 = (rect.y1.ceil().max(0.0) as u32).min(ih);
+        let mut out = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let o = ((y * iw + x) * 4) as usize;
+                out.push(protan_sim([px[o], px[o + 1], px[o + 2], px[o + 3]]));
+            }
+        }
+        out
+    }
+
+    for (theme, name) in [(ThemeChoice::Night, "night"), (ThemeChoice::Day, "day"), (ThemeChoice::HighContrast, "hc")] {
+        let dir = common::scratch(&format!("protan-toolbar-{name}"));
+        common::write(&dir, "sample.pdf", &common::sample());
+        let mut r = rig_in(dir, theme, &["sample.pdf"]);
+        let w = r.h.window();
+
+        // Off (0%): toolbar control exists, no active "Protan ...%" label shown.
+        let off_rect = r.h.find_id(w, "protan-assist").expect("protan-assist toolbar control");
+        assert!(
+            !r.h.texts(w).iter().any(|t| t.starts_with("Protan ")),
+            "{name}: unexpected active protan label while Off: {:?}",
+            r.h.texts(w)
+        );
+        let chrome_pt = Point::new(off_rect.x1 + 140.0, off_rect.center().y);
+        let off_img = r.h.render(w, 1.0);
+        let chrome_sim = protan_sim(pixel_at(&off_img, chrome_pt));
+
+        // Clicking the toolbar control cycles Off -> Mild (40%) -> Moderate (70%) -> Strong (100%) -> Off.
+        let mut active_regions: Vec<(ProtanAssist, Vec<[u8; 3]>)> = Vec::new();
+        let mut union_rect = off_rect;
+        for (expected, label) in [
+            (ProtanAssist::Mild, "Protan 40%"),
+            (ProtanAssist::Moderate, "Protan 70%"),
+            (ProtanAssist::Strong, "Protan 100%"),
+        ] {
+            let btn = r.h.find_id(w, "protan-assist").expect("protan-assist toolbar control");
+            r.h.click(w, btn.center());
+            // Move pointer away so hover/tooltip does not skew pixel measurements.
+            r.h.move_to(w, Point::new(2.0, 2.0));
+            assert_eq!(r.h.program().prefs.appearance.protan, expected, "{name}: click did not cycle to {expected:?}");
+            assert!(
+                r.h.texts(w).iter().any(|t| t == label),
+                "{name}: expected toolbar text {label:?}, got {:?}",
+                r.h.texts(w)
+            );
+            let active_rect = r.h.find_id(w, "protan-assist").expect("active protan-assist rect");
+            assert!(
+                active_rect.width() > off_rect.width() + 40.0,
+                "{name}: active indicator should expand clearly beyond Off icon ({} vs {})",
+                active_rect.width(),
+                off_rect.width()
+            );
+            union_rect = union_rect.union(active_rect);
+            let img = r.h.render(w, 1.0);
+            let region = simulated_region(&img, active_rect);
+            // Under complete protanopia simulation, the active indicator must have many
+            // high-contrast pixels distinct from the toolbar chrome background.
+            let contrasting = region.iter().filter(|&&c| sim_dist(c, chrome_sim) > 75).count();
+            assert!(
+                contrasting > region.len() / 2,
+                "{name} {expected:?}: insufficient contrast under protanopia ({contrasting}/{})",
+                region.len()
+            );
+            active_regions.push((expected, region));
+        }
+
+        // Every active intensity step must look visually distinct from the others even
+        // under complete protanopia simulation (distinct label + step bars).
+        for i in 0..active_regions.len() {
+            for j in (i + 1)..active_regions.len() {
+                let (a, ref px_a) = active_regions[i];
+                let (b, ref px_b) = active_regions[j];
+                assert_eq!(px_a.len(), px_b.len(), "{name}: active width jumped between {a:?} and {b:?}");
+                let diff = px_a.iter().zip(px_b).filter(|(ca, cb)| sim_dist(**ca, **cb) > 40).count();
+                assert!(
+                    diff >= 20,
+                    "{name}: {a:?} and {b:?} look too similar under protanopia (only {diff} differing pixels)"
+                );
+            }
+        }
+
+        // One more click cycles Strong -> Off (0%), removing the active indicator.
+        let btn = r.h.find_id(w, "protan-assist").expect("protan-assist toolbar control");
+        r.h.click(w, btn.center());
+        r.h.move_to(w, Point::new(2.0, 2.0));
+        assert_eq!(r.h.program().prefs.appearance.protan, ProtanAssist::Off);
+        assert!(
+            !r.h.texts(w).iter().any(|t| t.starts_with("Protan ")),
+            "{name}: active protan label stayed visible after cycling back to Off"
+        );
+        let back_off_rect = r.h.find_id(w, "protan-assist").expect("off protan-assist rect");
+        assert_eq!(back_off_rect.width(), off_rect.width());
+
+        // ToggleProtanAssist restores last active level (Strong) with its toolbar indicator.
+        r.h.send(Msg::ToggleProtanAssist);
+        assert_eq!(r.h.program().prefs.appearance.protan, ProtanAssist::Strong);
+        assert!(r.h.texts(w).iter().any(|t| t == "Protan 100%"));
+        // CycleProtanAssist message (⇧⌥❖P) wraps Strong -> Off -> Mild.
+        r.h.send(Msg::CycleProtanAssist);
+        assert_eq!(r.h.program().prefs.appearance.protan, ProtanAssist::Off);
+        r.h.send(Msg::CycleProtanAssist);
+        assert_eq!(r.h.program().prefs.appearance.protan, ProtanAssist::Mild);
+        assert!(r.h.texts(w).iter().any(|t| t == "Protan 40%"));
+        let _ = union_rect;
     }
 }

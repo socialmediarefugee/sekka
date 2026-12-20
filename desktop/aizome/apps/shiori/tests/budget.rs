@@ -16,6 +16,7 @@ use aizome_kit::testing::Harness;
 use aizome_kit::theme::ThemeChoice;
 use aizome_shiori::app::{Msg, Shiori};
 use aizome_shiori::places::Places;
+use aizome_shiori::settings::Prefs;
 
 fn settle(h: &mut Harness<Shiori>, w: WindowKey) {
     for _ in 0..3000 {
@@ -53,6 +54,7 @@ fn typical_interactions() {
     let mut app = Shiori::new();
     app.worker = common::worker();
     app.places = Places::in_memory();
+    app.prefs = Prefs::in_memory();
     app.dry_run = true;
     app.initial = vec![dir.join("long.pdf")];
     let mut h = Harness::with(app, Appearance { theme: ThemeChoice::Night, ..Appearance::default() }, false);
@@ -106,7 +108,21 @@ fn typical_interactions() {
     h.send(Msg::FitWidth);
     let mut t = measure(&mut h, 20, &|h, _| h.pinch(w, Point::new(700.0, 400.0), 1.03));
     report("pinching", &mut t);
+    // Dark mode: toggle, scroll, and zoom step at 2×.
+    let mut t = measure(&mut h, 6, &|h, _| h.send(Msg::ToggleDarkPage));
+    report("toggling dark appearance", &mut t);
+    h.send(Msg::SetPageMode(aizome_shiori::appearance::PageMode::Dark));
+    settle(&mut h, w);
+    let mut t = measure(&mut h, 20, &|h, _| h.scroll(w, Point::new(700.0, 400.0), Vec2::new(0.0, 40.0)));
+    report("dark scrolling a notch", &mut t);
+    let dark_scroll = t.0[((t.0.len() - 1) as f64 * 0.95) as usize];
+    h.send(Msg::ActualSize);
+    let mut t = measure(&mut h, 5, &|h, _| h.send(Msg::ZoomIn));
+    report("dark zoom step", &mut t);
+    let dark_step = t.0[((t.0.len() - 1) as f64 * 0.95) as usize];
     // Generous in debug builds; the numbers that count are release's.
     assert!(worst < Duration::from_millis(if cfg!(debug_assertions) { 200 } else { 12 }), "{worst:?}");
     assert!(step < Duration::from_millis(if cfg!(debug_assertions) { 2000 } else { 16 }), "{step:?}");
+    assert!(dark_scroll < Duration::from_millis(if cfg!(debug_assertions) { 200 } else { 12 }), "{dark_scroll:?}");
+    assert!(dark_step < Duration::from_millis(if cfg!(debug_assertions) { 2000 } else { 20 }), "{dark_step:?}");
 }

@@ -8,9 +8,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aizome_kit::column;
+use aizome_kit::draw;
+use aizome_kit::element::MsgFn;
+use aizome_kit::hash::PaintHasher;
+use aizome_kit::layout::Constraints;
 use aizome_kit::prelude::*;
+use aizome_kit::sidestep_ui::PointerButton;
+use aizome_kit::text::TextSpec;
+use aizome_kit::widget::{
+    Event, EventCx, Focusable, LayoutCx, PaintCx, SemanticAction, SemanticRole, Semantics, Status, Widget,
+};
 
 use crate::app::{Doc, Find, Hover, Load, Msg, Sheet, Shiori, outline_items};
+use crate::appearance::{PageMode, ProtanAssist};
 use crate::layout::Zoom;
 use crate::protocol::Target;
 
@@ -51,7 +61,7 @@ pub fn window(app: &Shiori, w: WindowKey) -> Element<Msg> {
     };
     let mut parts = Vec::new();
     if !d.fullscreen {
-        parts.push(top_bar(d));
+        parts.push(top_bar(app, d));
     }
     if let Some(f) = &d.find {
         parts.push(find_bar(d, f));
@@ -82,10 +92,13 @@ fn tool(icon: Icon, tip: &str, msg: Msg, enabled: bool) -> Element<Msg> {
     icon_button(icon).toolbar().on_press(msg).enabled(enabled).tooltip(tip).into()
 }
 
-fn top_bar(d: &Doc) -> Element<Msg> {
+fn top_bar(app: &Shiori, d: &Doc) -> Element<Msg> {
     let w = d.window;
     let open = d.info().is_some();
     let n = d.pages();
+    let appearance = app.appearance(d);
+    let dark = appearance.is_dark();
+    let protan = appearance.protan;
     let mut labels: Vec<String> = ZOOM_CHOICES.iter().map(|z| zoom_label(*z)).collect();
     let selected = ZOOM_CHOICES.iter().position(|z| match (z, d.zoom) {
         (Zoom::Fixed(a), Zoom::Fixed(b)) => (a - b).abs() < 1e-6,
@@ -151,10 +164,229 @@ fn top_bar(d: &Doc) -> Element<Msg> {
             .on_press(if d.find.is_some() { Msg::FindClose(w) } else { Msg::Find })
             .tooltip("Find  ❖F")
             .into(),
+        toolbar_separator(),
+        icon_button(Icon::Moon)
+            .toolbar()
+            .selected(dark)
+            .enabled(open)
+            .on_press(Msg::ToggleDarkPage)
+            .tooltip(if dark { "Original Pages  ⇧❖D" } else { "Dark Pages  ⇧❖D" })
+            .id("page-appearance")
+            .into(),
+        protan_toolbar_control(protan, open),
         spacer().into(),
         status,
         space(4.0),
     ])
+}
+
+fn protan_assist_menu(protan: ProtanAssist) -> Menu<Msg> {
+    Menu::new("Protan Color Assist")
+        .item(MenuItem::new("Off (0%)", Msg::SetProtanAssist(ProtanAssist::Off)).checked(protan == ProtanAssist::Off))
+        .item(
+            MenuItem::new("Mild (40%)", Msg::SetProtanAssist(ProtanAssist::Mild)).checked(protan == ProtanAssist::Mild),
+        )
+        .item(
+            MenuItem::new("Moderate (70%)", Msg::SetProtanAssist(ProtanAssist::Moderate))
+                .checked(protan == ProtanAssist::Moderate),
+        )
+        .item(
+            MenuItem::new("Strong (100%)", Msg::SetProtanAssist(ProtanAssist::Strong))
+                .checked(protan == ProtanAssist::Strong),
+        )
+        .separator()
+        .item(MenuItem::new("Cycle Protan Assist", Msg::CycleProtanAssist).shortcut(Shortcut::cmd('P').alt().shift()))
+        .item(MenuItem::new("Toggle Protan Assist", Msg::ToggleProtanAssist).shortcut(Shortcut::cmd('P').alt()))
+}
+
+/// Toolbar control and protan-accessible active indicator for Protan Color Assist.
+///
+/// When `Off` (0%), renders as a quiet toolbar icon button (`Icon::Eye`).
+/// When active (`Mild` 40%, `Moderate` 70%, or `Strong` 100%), expands into a
+/// high-contrast blue (`selection` / `on_selection`, preserved along the intact
+/// S-cone axis under protanopia and protanomaly) filled indicator showing the
+/// eye icon, explicit percentage (`Protan 40%` / `70%` / `100%`), and a 3-bar
+/// ascending strength meter so every level is unmistakable without relying on
+/// red/green color cues.
+fn protan_toolbar_control(protan: ProtanAssist, enabled: bool) -> Element<Msg> {
+    let tip = format!("Protan Color Assist: {} ({}%) — click to cycle  ⇧⌥❖P", protan.label(), protan.percent());
+    let btn: Element<Msg> =
+        Element::new(ProtanButton { protan, enabled, on_press: MsgFn::new(Msg::CycleProtanAssist) }, Vec::new())
+            .tooltip(tip)
+            .id("protan-assist");
+    if enabled { context_menu(btn, protan_assist_menu(protan)).into() } else { btn }
+}
+
+struct ProtanButton {
+    protan: ProtanAssist,
+    enabled: bool,
+    on_press: MsgFn,
+}
+
+impl ProtanButton {
+    const ICON_SIZE: f64 = 14.0;
+    const PAD_X: f64 = 7.0;
+    const GAP_ICON: f64 = 5.0;
+    const GAP_BARS: f64 = 6.0;
+    const BAR_W: f64 = 3.0;
+    const BAR_GAP: f64 = 2.0;
+    const BARS_W: f64 = 3.0 * Self::BAR_W + 2.0 * Self::BAR_GAP;
+
+    fn label_spec(t: &Theme, color: Color) -> TextSpec {
+        let mut f = FontSpec::ui(t.metrics.small + 1.0);
+        f.weight = 600.0;
+        f.tabular = true;
+        TextSpec::new(f, color)
+    }
+
+    fn face(t: &Theme, size: Size) -> Rect {
+        let h = t.metrics.control_compact;
+        let y0 = ((size.height - h) / 2.0).round();
+        Rect::new(0.0, y0, size.width, y0 + h)
+    }
+}
+
+impl Widget for ProtanButton {
+    fn name(&self) -> &'static str {
+        "protan-button"
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx, bc: Constraints) -> Size {
+        let t = cx.theme();
+        let h = t.metrics.control;
+        if !self.protan.is_active() {
+            return bc.constrain(Size::new(24.0, h));
+        }
+        // Size to the widest active label ("Protan 100%") so repeatedly clicking
+        // to cycle 40% -> 70% -> 100% keeps the button width rock-steady.
+        let spec = Self::label_spec(t, t.on_selection());
+        let tw = cx.measure("Protan 100%", &spec).width.ceil();
+        let w = (2.0 * Self::PAD_X + Self::ICON_SIZE + Self::GAP_ICON + tw + Self::GAP_BARS + Self::BARS_W).ceil();
+        bc.constrain(Size::new(w, h))
+    }
+
+    fn paint(&self, cx: &mut PaintCx) {
+        let t = cx.theme();
+        let face = Self::face(t, cx.size());
+        let (hover, pressed) = (cx.is_hovered() && self.enabled, cx.is_pressed() && self.enabled);
+
+        if !self.protan.is_active() {
+            let fg = if !self.enabled {
+                t.faint()
+            } else if pressed {
+                draw::sunken(cx.canvas, t, face, t.sunk(), t.line2());
+                t.text()
+            } else if hover {
+                draw::raised(cx.canvas, t, face, Some(t.hover(t.chrome())), t.line2());
+                t.text()
+            } else {
+                t.text2()
+            };
+            let x = ((face.width() - Self::ICON_SIZE) / 2.0).round();
+            let y = face.y0 + ((face.height() - Self::ICON_SIZE) / 2.0).round();
+            Icon::Eye.draw(cx.canvas, Point::new(x, y), Self::ICON_SIZE, fg);
+            return;
+        }
+
+        // Active (> 0%): protan-safe S-cone indigo-blue fill (`t.selection()`)
+        // with high-contrast white/near-white (`t.on_selection()`) foreground,
+        // icon, percentage label, and 3-step ascending strength bars.
+        let fg = if !self.enabled {
+            draw::border(cx.canvas, face, t.line(), 1.0);
+            t.faint()
+        } else {
+            let base = t.selection();
+            let fill = if pressed {
+                base.mix(t.bevel_lo(), 0.25)
+            } else if hover {
+                base.mix(Color::WHITE, 0.10)
+            } else {
+                base
+            };
+            cx.canvas.fill_rect(face, fill);
+            draw::border(cx.canvas, face, t.bevel_lo(), 1.0);
+            if !pressed {
+                draw::top(cx.canvas, face.inset(-1.0), Color::WHITE.with_alpha(0.18), 1.0);
+            }
+            t.on_selection()
+        };
+
+        let mut x = face.x0 + Self::PAD_X;
+        let icon_y = face.y0 + ((face.height() - Self::ICON_SIZE) / 2.0).round();
+        Icon::Eye.draw(cx.canvas, Point::new(x, icon_y), Self::ICON_SIZE, fg);
+        x += Self::ICON_SIZE + Self::GAP_ICON;
+
+        let bars_x = (face.x1 - Self::PAD_X - Self::BARS_W).round();
+        if let Some(label) = self.protan.toolbar_label() {
+            let spec = Self::label_spec(t, fg);
+            cx.draw_text_in(label, &spec, Rect::new(x, face.y0, bars_x - Self::GAP_BARS, face.y1), Align::Start);
+        }
+
+        // 3 ascending bars (heights 5, 8, 11pt) bottom-aligned on whole points.
+        let steps = self.protan.steps();
+        let bottom = face.y0 + ((face.height() + 11.0) / 2.0).round();
+        let dim = fg.with_alpha(0.28);
+        for (i, bh) in [5.0, 8.0, 11.0].into_iter().enumerate() {
+            let bx = bars_x + i as f64 * (Self::BAR_W + Self::BAR_GAP);
+            let fill = if (i as u8) < steps { fg } else { dim };
+            cx.canvas.fill_rect(Rect::new(bx, bottom - bh, bx + Self::BAR_W, bottom), fill);
+        }
+    }
+
+    fn hash(&self, h: &mut PaintHasher) {
+        h.add(&(self.protan, self.enabled));
+    }
+
+    fn hit(&self) -> bool {
+        true
+    }
+
+    fn focusable(&self) -> Focusable {
+        if self.enabled { Focusable::Tab } else { Focusable::No }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> Status {
+        match event {
+            Event::PointerDown { button: PointerButton::Left, .. } if self.enabled => {
+                cx.invalidate();
+                Status::Handled
+            }
+            Event::PointerUp { pos, button: PointerButton::Left, .. } if self.enabled => {
+                cx.invalidate();
+                if cx.bounds().contains(*pos) {
+                    cx.emit(&self.on_press);
+                }
+                Status::Handled
+            }
+            _ => Status::Ignored,
+        }
+    }
+
+    fn activate(&mut self, cx: &mut EventCx) -> bool {
+        if self.enabled {
+            cx.emit(&self.on_press);
+            cx.invalidate();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn semantics(&self) -> Option<Semantics> {
+        Some(Semantics {
+            role: SemanticRole::Button,
+            label: Some(format!("Protan Color Assist: {} ({}%)", self.protan.label(), self.protan.percent())),
+            value: Some(format!("{} ({}%)", self.protan.label(), self.protan.percent())),
+            disabled: !self.enabled,
+            selected: self.protan.is_active().then_some(true),
+            actions: vec![SemanticAction::Click, SemanticAction::Focus],
+            ..Default::default()
+        })
+    }
+
+    fn text(&self) -> Option<&str> {
+        self.protan.toolbar_label()
+    }
 }
 
 /// Where a link goes, as the toolbar says while the pointer's over it.
@@ -245,8 +477,11 @@ fn sidebar(app: &Shiori, d: &Doc) -> Element<Msg> {
 fn thumbnails(app: &Shiori, d: &Doc) -> Element<Msg> {
     let w = d.window;
     let pw = (crate::app::PREVIEW * d.scale).round() as u32;
+    let appearance = app.appearance(d);
     let images: Rc<HashMap<usize, Image>> = Rc::new(
-        (0..d.pages()).filter_map(|i| d.tiles.get(&d.layout.preview(i, pw)).map(|img| (i, img.clone()))).collect(),
+        (0..d.pages())
+            .filter_map(|i| d.display_tile(&d.layout.preview(i, pw), appearance).map(|img| (i, img)))
+            .collect(),
     );
     let rows = d.thumbs.clone();
     let tx = app.stream.clone();
@@ -536,6 +771,16 @@ pub fn menus(app: &Shiori) -> MenuBar<Msg> {
                 ),
         );
     let is = |z: Zoom| zoom == Some(z);
+    let appearance = d.map_or(app.prefs.appearance, |doc| app.appearance(doc));
+    let page_appearance = Menu::new("Page Appearance")
+        .item(
+            MenuItem::new("Original", Msg::SetPageMode(PageMode::Original))
+                .checked(appearance.mode == PageMode::Original),
+        )
+        .item(MenuItem::new("Dark", Msg::SetPageMode(PageMode::Dark)).checked(appearance.mode == PageMode::Dark))
+        .separator()
+        .item(MenuItem::new("Toggle Dark Pages", Msg::ToggleDarkPage).shortcut(Shortcut::cmd('D').shift()));
+    let protan_assist = protan_assist_menu(appearance.protan);
     let view = Menu::new("View")
         .item(
             MenuItem::new("Show Sidebar", Msg::ToggleSidebar)
@@ -543,6 +788,9 @@ pub fn menus(app: &Shiori) -> MenuBar<Msg> {
                 .enabled(open)
                 .checked(d.is_some_and(|d| d.sidebar)),
         )
+        .separator()
+        .submenu(page_appearance)
+        .submenu(protan_assist)
         .separator()
         .item(MenuItem::new("Zoom In", Msg::ZoomIn).shortcut(Shortcut::cmd('+')).enabled(open))
         .item(MenuItem::new("Zoom Out", Msg::ZoomOut).shortcut(Shortcut::cmd('-')).enabled(open))

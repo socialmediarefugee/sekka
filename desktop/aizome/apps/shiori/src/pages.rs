@@ -26,6 +26,7 @@ use aizome_kit::widgets::layout::Axis;
 use aizome_kit::{MsgSender, column};
 
 use crate::app::{Doc, Drag, Hover, Load, Msg, Nav, Seen, Shiori};
+use crate::appearance::PageAppearance;
 use crate::layout::Layout;
 use crate::protocol::TileKey;
 use crate::text;
@@ -73,13 +74,14 @@ pub struct Pages {
     pub hover: Hover,
     pub dragging: bool,
     pub bar: bool,
+    pub appearance: PageAppearance,
     pub report: Option<Reporter>,
 }
 
 impl Pages {
     /// What decides the whole drawing (besides the view's size): the
-    /// layout. Not the scroll offset, nor the drawings, which `parts`
-    /// follows.
+    /// layout and page appearance. Not the scroll offset, nor the drawings,
+    /// which `parts` follows.
     fn whole_hash(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.layout.zoom.to_bits().hash(&mut h);
@@ -89,6 +91,7 @@ impl Pages {
         self.assumed.0.width.to_bits().hash(&mut h);
         self.assumed.0.height.to_bits().hash(&mut h);
         self.assumed.1.to_bits().hash(&mut h);
+        self.appearance.hash(&mut h);
         h.finish()
     }
 
@@ -175,11 +178,18 @@ impl Pages {
 }
 
 /// What the found text and the current hit are drawn in, multiplied over
-/// the page: colours for paper, which pages are whatever the theme, so the
-/// current hit is the stronger in Night and Day alike.
+/// light paper so the current hit is the stronger in Night and Day alike.
 const HIT: Color = Color::rgb8(0xff, 0xe8, 0x80);
 const CURRENT_HIT: Color = Color::rgb8(0xff, 0xa8, 0x3c);
 const CURRENT_EDGE: Color = Color::rgb8(0xd9, 0x6a, 0x00);
+
+/// Translucent highlight fills for dark pages (alpha-blended over `#090B0E`
+/// paper and `#C8CCD2` text, where `Multiply` would disappear into the dark
+/// background).
+const DARK_HIT: Color = Color::rgba8(0xe8, 0xc8, 0x38, 92);
+const DARK_CURRENT_HIT: Color = Color::rgba8(0xff, 0x98, 0x24, 128);
+const DARK_CURRENT_EDGE: Color = Color::rgb8(0xff, 0xb0, 0x40);
+const DARK_BROKEN_INK: Color = Color::rgb8(0xa8, 0xae, 0xb7);
 
 /// Where tile `k` of a page at `r` (document points) is.
 fn tile_rect(r: Rect, k: &TileKey) -> Rect {
@@ -195,6 +205,7 @@ fn tile_rect(r: Rect, k: &TileKey) -> Rect {
 pub fn pages_of(app: &Shiori, d: &Doc) -> Pages {
     let layout = d.layout.clone();
     let s = d.scale;
+    let appearance = app.appearance(d);
     let view = Rect::new(d.scroll.0, d.scroll.1, d.scroll.0 + d.view.width, d.scroll.1 + d.view.height);
     let range = layout.visible(view.y0, view.y1);
     let mut shown = Vec::new();
@@ -208,8 +219,8 @@ pub fn pages_of(app: &Shiori, d: &Doc) -> Pages {
             .tiles(i, s, view, view.center())
             .into_iter()
             .map(|k| {
-                let shown = match (d.tiles.get(&k), d.standins.get(&k)) {
-                    (Some(img), _) => Drawing::Exact(img.clone()),
+                let shown = match (d.display_tile(&k, appearance), d.standins.get(&k)) {
+                    (Some(img), _) => Drawing::Exact(img),
                     (None, Some((part, image))) => Drawing::StandIn { part: *part, image: image.clone() },
                     (None, None) => Drawing::Blank,
                 };
@@ -248,6 +259,7 @@ pub fn pages_of(app: &Shiori, d: &Doc) -> Pages {
         hover: d.hover,
         dragging: d.drag.is_some(),
         bar: d.bar_until > app.ticks || matches!(d.drag, Some(Drag::Bar(_))),
+        appearance,
         report: app.stream.clone().map(|tx| Reporter { tx, last: d.reported.clone() }),
     }
 }
@@ -606,6 +618,7 @@ pub fn paint_pages(c: &mut Canvas, bounds: Rect, st: &Pages, theme: &Theme) {
             c.draw_image_with(img, None, dst, ImageOptions { smooth: false, ..ImageOptions::default() });
             c.restore();
         };
+        let paper = st.appearance.paper_color();
         for (k, shown) in &p.tiles {
             let dst = place(k);
             if !c.needs(dst) {
@@ -618,40 +631,54 @@ pub fn paint_pages(c: &mut Canvas, bounds: Rect, st: &Pages, theme: &Theme) {
                     let made = place(part);
                     let shows = dst.intersect(bounds);
                     if made.intersect(shows) != shows {
-                        fill(c, dst, Color::WHITE);
+                        fill(c, dst, paper);
                     }
                     copy(c, image, made);
                 }
-                Drawing::Blank => fill(c, dst, Color::WHITE),
+                Drawing::Blank => fill(c, dst, paper),
             }
         }
         if p.broken {
+            let ink = if st.appearance.is_dark() { DARK_BROKEN_INK } else { theme.text3() };
             let at = Point::new(v.center().x - 12.0, v.center().y - 12.0);
-            Icon::CircleAlert.draw(c, at, 24.0, theme.text3());
-            let style = theme.style(FontSpec::ui(13.0), theme.text3());
+            Icon::CircleAlert.draw(c, at, 24.0, ink);
+            let style = theme.style(FontSpec::ui(13.0), ink);
             let label = "This page couldn't be drawn.";
             let width = aizome_kit::sidestep_ui::measure(label, &style).width;
             c.draw_label(label, &style, Point::new(v.center().x - width / 2.0, v.center().y + 18.0));
         }
     }
-    // Found text in a highlighter's yellow, the current hit in orange (see
-    // `HIT`), the selection in the selection's colour: multiplied over the
-    // page, so the text stays legible.
-    c.set_blend_mode(BlendMode::Multiply);
-    for (r, cur) in st.hits.iter() {
-        fill(c, to_view(r.inflate(1.0, 1.0)), if *cur { CURRENT_HIT } else { HIT });
+    // Found text in yellow, current hit in orange, selection in the theme's
+    // selection color. Light pages use Multiply so dark ink stays crisp; dark
+    // pages use translucent Normal fills so overlays remain visible over dark
+    // paper while keeping light text legible.
+    if st.appearance.is_dark() {
+        c.set_blend_mode(BlendMode::Normal);
+        for (r, cur) in st.hits.iter() {
+            fill(c, to_view(r.inflate(1.0, 1.0)), if *cur { DARK_CURRENT_HIT } else { DARK_HIT });
+        }
+        let sel = theme.selection().with_alpha(0.45);
+        for r in st.selection.iter() {
+            fill(c, to_view(*r), sel);
+        }
+    } else {
+        c.set_blend_mode(BlendMode::Multiply);
+        for (r, cur) in st.hits.iter() {
+            fill(c, to_view(r.inflate(1.0, 1.0)), if *cur { CURRENT_HIT } else { HIT });
+        }
+        let sel = theme.selection().with_alpha(0.45);
+        for r in st.selection.iter() {
+            fill(c, to_view(*r), sel);
+        }
+        c.set_blend_mode(BlendMode::Normal);
     }
-    let sel = theme.selection().with_alpha(0.45);
-    for r in st.selection.iter() {
-        fill(c, to_view(*r), sel);
-    }
-    c.set_blend_mode(BlendMode::Normal);
     // The current hit is edged too, to find it among the others.
     let edge = StrokeStyle::new(1.5);
+    let edge_color = if st.appearance.is_dark() { DARK_CURRENT_EDGE } else { CURRENT_EDGE };
     for (r, _) in st.hits.iter().filter(|(_, cur)| *cur) {
         let v = to_view(r.inflate(2.0, 2.0));
         if c.needs(v.inflate(1.0, 1.0)) {
-            c.stroke(&v, &edge, CURRENT_EDGE);
+            c.stroke(&v, &edge, edge_color);
         }
     }
     // The scroll bars, while scrolling.

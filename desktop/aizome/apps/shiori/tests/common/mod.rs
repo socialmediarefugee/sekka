@@ -233,3 +233,136 @@ pub fn long(n: usize) -> Vec<u8> {
         (0..n).map(|i| Page::letter().text(72.0, 720.0, 18.0, &format!("This is page {} of {n}.", i + 1))).collect();
     pdf(&pages, &[])
 }
+
+/// A PDF with vector diagrams, colored chart bars (including low-luminance-
+/// contrast red/green), fine lines, an embedded RGB raster image, a visible
+/// annotation appearance stream, and light/dark backgrounds.
+pub fn rich_fixture() -> Vec<u8> {
+    // Build a 3-page PDF manually using the same clean object layout as `pdf()`,
+    // adding an Image XObject (/Im1) for page 2 and a Form XObject (/AP) for
+    // page 1's visible stamp/box annotation.
+    let mut objs: Vec<Vec<u8>> = Vec::new();
+    let add = |objs: &mut Vec<Vec<u8>>, data: Vec<u8>| -> usize {
+        objs.push(data);
+        objs.len()
+    };
+
+    // 1: Catalog, 2: Pages, 3: Font (placeholders filled after pages known)
+    let _catalog = add(&mut objs, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    let _pages = add(&mut objs, Vec::new());
+    let _font =
+        add(&mut objs, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
+
+    // 4: Annotation normal appearance stream (a visible blue-bordered yellow stamp box).
+    let ap_stream = b"q 0.95 0.85 0.2 rg 0 0 120 40 re f 0.1 0.2 0.7 RG 2 w 1 1 118 38 re S Q\n";
+    let ap_obj = add(
+        &mut objs,
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 120 40] /Length {} >>\nstream\n{}endstream",
+            ap_stream.len(),
+            std::str::from_utf8(ap_stream).unwrap()
+        )
+        .into_bytes(),
+    );
+
+    // 5: Embedded 8x8 RGB raster photograph-like gradient XObject.
+    let mut img_bytes = Vec::with_capacity(8 * 8 * 3);
+    for y in 0..8u8 {
+        for x in 0..8u8 {
+            img_bytes.push(30 + x * 28);
+            img_bytes.push(40 + y * 24);
+            img_bytes.push(200 - x * 18);
+        }
+    }
+    let mut img_obj_data = format!(
+        "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+        img_bytes.len()
+    )
+    .into_bytes();
+    img_obj_data.extend_from_slice(&img_bytes);
+    img_obj_data.extend_from_slice(b"\nendstream");
+    let img_obj = add(&mut objs, img_obj_data);
+
+    // Page 1: Vector diagrams, fine lines, colored chart bars (red vs olive-green + blue),
+    // text, link annotation, and visible appearance-stream annotation.
+    let p1_content = "\
+        BT /F1 20 Tf 72 730 Td (Vector Diagrams and Annotations) Tj ET\n\
+        BT /F1 14 Tf 72 700 Td (Find the needle in dark mode.) Tj ET\n\
+        0 0 0 RG 0.5 w 72 670 m 540 670 l S\n\
+        0.85 0.12 0.12 rg 72 520 140 100 re f\n\
+        0.15 0.42 0.15 rg 240 520 140 100 re f\n\
+        0.12 0.25 0.85 rg 408 520 132 100 re f\n\
+        0 g BT /F1 14 Tf 72 470 Td (Jump to photo page) Tj ET\n";
+    let p1_content_obj =
+        add(&mut objs, format!("<< /Length {} >>\nstream\n{p1_content}endstream", p1_content.len()).into_bytes());
+    let p1_annot_stamp = format!("<< /Type /Annot /Subtype /Stamp /Rect [72 340 192 380] /AP << /N {ap_obj} 0 R >> >>");
+    let p1_obj_idx = objs.len() + 1;
+    // Placeholder for Page 1 (link target to Page 2 filled once Page 2 obj id is known).
+    let _p1 = add(&mut objs, Vec::new());
+
+    // Page 2: Embedded raster photograph.
+    let p2_content = "\
+        BT /F1 18 Tf 72 730 Td (Embedded Photograph Page) Tj ET\n\
+        q 360 0 0 360 72 300 cm /Im1 Do Q\n";
+    let p2_content_obj =
+        add(&mut objs, format!("<< /Length {} >>\nstream\n{p2_content}endstream", p2_content.len()).into_bytes());
+    let p2_obj = add(
+        &mut objs,
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 {img_obj} 0 R >> >> \
+             /Contents {p2_content_obj} 0 R >>"
+        )
+        .into_bytes(),
+    );
+
+    // Fill Page 1 now that Page 2 object id is known.
+    let p1_annot_link = format!(
+        "<< /Type /Annot /Subtype /Link /Rect [70 462 240 486] /Border [0 0 0] /Dest [{p2_obj} 0 R /XYZ 0 792 0] >>"
+    );
+    objs[p1_obj_idx - 1] = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /F1 3 0 R >> >> \
+         /Contents {p1_content_obj} 0 R \
+         /Annots [{p1_annot_stamp} {p1_annot_link}] >>"
+    )
+    .into_bytes();
+
+    // Page 3: Mixed light-gray panel and dark banner with white text.
+    let p3_content = "\
+        0.92 g 72 560 468 140 re f\n\
+        0 g BT /F1 16 Tf 96 640 Td (Light shaded background panel) Tj ET\n\
+        0.10 0.12 0.16 rg 72 360 468 140 re f\n\
+        1 g BT /F1 16 Tf 96 440 Td (Dark banner with white text) Tj ET\n\
+        0 g BT /F1 14 Tf 72 280 Td (Second needle on mixed page.) Tj ET\n";
+    let p3_content_obj =
+        add(&mut objs, format!("<< /Length {} >>\nstream\n{p3_content}endstream", p3_content.len()).into_bytes());
+    let p3_obj = add(
+        &mut objs,
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {p3_content_obj} 0 R >>"
+        )
+        .into_bytes(),
+    );
+
+    objs[1] = format!("<< /Type /Pages /Kids [{p1_obj_idx} 0 R {p2_obj} 0 R {p3_obj} 0 R] /Count 3 >>").into_bytes();
+
+    let mut out = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes(),
+    );
+    out
+}

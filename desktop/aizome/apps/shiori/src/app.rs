@@ -11,10 +11,12 @@ use std::time::{Duration, SystemTime};
 use aizome_kit::MsgSender;
 use aizome_kit::prelude::*;
 
+use crate::appearance::{PageAppearance, PageMode, ProtanAssist};
 use crate::engine::{Engine, Event, Failure};
 use crate::layout::{self, Anchor, Layout, Zoom};
 use crate::places::{Place, Places};
 use crate::protocol::{DocInfo, Job, Link, OpenError, PageRect, PageText, Reply, Request, Target, TileKey};
+use crate::settings::Prefs;
 use crate::text::{self, Caret, Selection};
 
 pub const APP_ID: &str = "org.aizome.Shiori";
@@ -280,6 +282,15 @@ pub struct Doc {
     /// A place to go once it's open (a remembered one).
     pub pending: Option<Place>,
     pub tiles: Tiles,
+    /// Optional per-document appearance override (defaults to `None`, inheriting
+    /// the global preference; kept ready for future per-document overrides).
+    pub appearance_override: Option<PageAppearance>,
+    /// Appearance that `styled_tiles` and `standins` were prepared for.
+    pub styled_for: PageAppearance,
+    /// Presentation-layer transformed tiles for `styled_for` when non-original.
+    /// Original tiles in `tiles` remain untouched so toggling modes never
+    /// requires re-rendering PDF pages in the worker.
+    pub styled_tiles: RefCell<HashMap<TileKey, Image>>,
     /// What stands in for the tiles in view not drawn at this size yet
     /// (`standin`): the part of each that's made, and its pixels.
     pub standins: HashMap<TileKey, (TileKey, Image)>,
@@ -537,11 +548,102 @@ impl Doc {
         (PREVIEW * self.scale).round() as u32
     }
 
+    /// Effective page appearance for this document (per-document override if
+    /// set, otherwise the global preference).
+    pub fn effective_appearance(&self, global: PageAppearance) -> PageAppearance {
+        self.appearance_override.unwrap_or(global)
+    }
+
+    /// Synchronize the presentation cache when the effective appearance changes.
+    fn sync_appearance(&mut self, appearance: PageAppearance) {
+        if self.styled_for != appearance {
+            self.styled_tiles.borrow_mut().clear();
+            self.standins.clear();
+            self.styled_for = appearance;
+        }
+    }
+
+    /// Return the display-ready `Image` for `key` under `appearance`, transforming
+    /// and caching lazily on first presentation when non-original.
+    pub fn display_tile(&self, key: &TileKey, appearance: PageAppearance) -> Option<Image> {
+        if appearance.is_original() {
+            return self.tiles.get(key).cloned();
+        }
+        if self.styled_for == appearance {
+            if let Some(img) = self.styled_tiles.borrow().get(key) {
+                return Some(img.clone());
+            }
+            let orig = self.tiles.get(key)?;
+            let styled = appearance.transform_image(orig);
+            self.styled_tiles.borrow_mut().insert(*key, styled.clone());
+            return Some(styled);
+        }
+        self.tiles.get(key).map(|orig| appearance.transform_image(orig))
+    }
+
+    /// Pre-transform visible page tiles and visible thumbnails for `appearance`,
+    /// keeping `styled_tiles` bounded to live keys in `tiles`.
+    fn prepare_presentation(&mut self, appearance: PageAppearance) {
+        self.sync_appearance(appearance);
+        if appearance.is_original() {
+            return;
+        }
+        let s = self.scale;
+        let view =
+            Rect::new(self.scroll.0, self.scroll.1, self.scroll.0 + self.view.width, self.scroll.1 + self.view.height);
+        let centre = view.center();
+        let mut needed: Vec<TileKey> = Vec::new();
+        for i in self.neighbours() {
+            let area =
+                if self.whole_page_fits(i) { self.layout.page_rect(i) } else { view.inflate(0.0, view.height()) };
+            for k in self.layout.tiles(i, s, area, centre) {
+                needed.push(k);
+            }
+        }
+        let pw = self.preview_width();
+        if self.sidebar && self.sidebar_tab == 0 {
+            let thumbs: Vec<u32> = self.thumbs.borrow().recent.iter().copied().collect();
+            for p in thumbs {
+                if (p as usize) < self.pages() {
+                    needed.push(self.layout.preview(p as usize, pw));
+                }
+            }
+        }
+        let to_transform: Vec<(TileKey, Image)> = {
+            let cache = self.styled_tiles.borrow();
+            let mut seen = HashSet::new();
+            needed
+                .into_iter()
+                .filter(|k| seen.insert(*k) && !cache.contains_key(k))
+                .filter_map(|k| self.tiles.get(&k).map(|img| (k, img.clone())))
+                .collect()
+        };
+        if to_transform.is_empty() {
+            return;
+        }
+        let transformed: Vec<(TileKey, Image)> = if to_transform.len() <= 1 {
+            to_transform.into_iter().map(|(k, img)| (k, appearance.transform_image(&img))).collect()
+        } else {
+            // Parallelize across tiles without nested thread oversubscription.
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = to_transform
+                    .into_iter()
+                    .map(|(k, img)| scope.spawn(move || (k, appearance.transform_image_serial(&img))))
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+            })
+        };
+        let mut cache = self.styled_tiles.borrow_mut();
+        for (k, img) in transformed {
+            cache.insert(k, img);
+        }
+    }
+
     /// Make stand-ins for the parts in view of tiles not drawn at this size
     /// (`standin`), from their pages' other drawings, or larger ones where
     /// more of a tile has come into view; let go of those drawn now or out
     /// of view.
-    fn stand_in(&mut self) {
+    fn stand_in(&mut self, appearance: PageAppearance) {
         let s = self.scale;
         let view =
             Rect::new(self.scroll.0, self.scroll.1, self.scroll.0 + self.view.width, self.scroll.1 + self.view.height);
@@ -579,7 +681,7 @@ impl Doc {
         if wanted.is_empty() {
             return;
         }
-        for (part, img) in crate::standin::make(wanted) {
+        for (part, img) in crate::standin::make_with(wanted, appearance) {
             if let Some(k) = tile_of.get(&part) {
                 self.standins.insert(*k, (part, img));
             }
@@ -706,6 +808,11 @@ pub enum Msg {
     GoToPanel,
     Info,
     FullScreen,
+    SetPageMode(PageMode),
+    ToggleDarkPage,
+    SetProtanAssist(ProtanAssist),
+    CycleProtanAssist,
+    ToggleProtanAssist,
     Reload,
     ShowInHako,
     Tick,
@@ -720,6 +827,7 @@ pub struct Shiori {
     /// document's closed by opening another... never both).
     pub empty: Option<WindowKey>,
     pub places: Places,
+    pub prefs: Prefs,
     pub stream: Option<MsgSender<Msg>>,
     pub instance: Option<std::os::unix::net::UnixListener>,
     pub initial: Vec<PathBuf>,
@@ -819,6 +927,7 @@ impl Shiori {
             sheets: HashMap::new(),
             empty: None,
             places: Places::load(Places::default_file()),
+            prefs: Prefs::load(Prefs::default_file()),
             stream: None,
             instance: None,
             initial: Vec::new(),
@@ -848,6 +957,21 @@ impl Shiori {
 
     pub fn focused_doc(&self) -> Option<&Doc> {
         self.target().and_then(|w| self.doc(w))
+    }
+
+    /// Effective page appearance for `d` (or the global default when none).
+    pub fn appearance(&self, d: &Doc) -> PageAppearance {
+        d.effective_appearance(self.prefs.appearance)
+    }
+
+    /// Persist appearance preferences and immediately refresh presentation
+    /// caches for all open documents without re-rendering PDF pages.
+    fn apply_appearance(&mut self) {
+        self.prefs.save();
+        let windows: Vec<WindowKey> = self.docs.iter().map(|d| d.window).collect();
+        for w in windows {
+            self.request(w);
+        }
     }
 
     /// Nothing is being opened or drawn (tests settle on it).
@@ -904,6 +1028,9 @@ impl Shiori {
                 scale: self.scale,
                 pending,
                 tiles: Tiles::default(),
+                appearance_override: None,
+                styled_for: self.prefs.appearance,
+                styled_tiles: RefCell::new(HashMap::new()),
                 standins: HashMap::new(),
                 sent: Vec::new(),
                 broken: HashMap::new(),
@@ -1029,11 +1156,14 @@ impl Shiori {
     /// It asks again only when what's wanted changes, not when the same
     /// drawings would come in another order.
     pub fn request(&mut self, w: WindowKey) {
+        let global_appearance = self.prefs.appearance;
         let Some(d) = self.doc_mut(w) else { return };
         if d.info().is_none() || d.layout.is_empty() {
             return;
         }
-        d.stand_in();
+        let appearance = d.effective_appearance(global_appearance);
+        d.prepare_presentation(appearance);
+        d.stand_in(appearance);
         if d.engine.is_none() {
             return;
         }
@@ -1152,6 +1282,11 @@ impl Shiori {
                 };
                 let keep: Vec<TileKey> = d.tiles.map.keys().filter(|k| keep(k)).copied().collect();
                 d.tiles.insert(key, img, &|k| keep.contains(k));
+                {
+                    let mut styled = d.styled_tiles.borrow_mut();
+                    styled.remove(&key);
+                    styled.retain(|k, _| d.tiles.has(k));
+                }
                 self.request(w);
             }
             Event::Reply(Reply::DrawFailed(key)) => {
@@ -1307,6 +1442,7 @@ impl Shiori {
         }
         if reloading {
             d.tiles.clear();
+            d.styled_tiles.borrow_mut().clear();
             d.standins.clear();
             d.broken.clear();
             d.texts.clear();
@@ -2074,6 +2210,46 @@ impl Program for Shiori {
                     let on = !self.doc(w).is_some_and(|d| d.fullscreen);
                     cx.set_fullscreen(w, on);
                 }
+            }
+            Msg::SetPageMode(mode) => {
+                if self.prefs.appearance.mode != mode {
+                    self.prefs.appearance.mode = mode;
+                    self.apply_appearance();
+                }
+            }
+            Msg::ToggleDarkPage => {
+                self.prefs.appearance.mode = match self.prefs.appearance.mode {
+                    PageMode::Original => PageMode::Dark,
+                    PageMode::Dark => PageMode::Original,
+                };
+                self.apply_appearance();
+            }
+            Msg::SetProtanAssist(protan) => {
+                if protan.is_active() {
+                    self.prefs.last_protan = protan;
+                }
+                if self.prefs.appearance.protan != protan {
+                    self.prefs.appearance.protan = protan;
+                    self.apply_appearance();
+                }
+            }
+            Msg::CycleProtanAssist => {
+                let next = self.prefs.appearance.protan.next();
+                if next.is_active() {
+                    self.prefs.last_protan = next;
+                }
+                self.prefs.appearance.protan = next;
+                self.apply_appearance();
+            }
+            Msg::ToggleProtanAssist => {
+                self.prefs.appearance.protan = if self.prefs.appearance.protan.is_active() {
+                    ProtanAssist::Off
+                } else if self.prefs.last_protan.is_active() {
+                    self.prefs.last_protan
+                } else {
+                    ProtanAssist::Moderate
+                };
+                self.apply_appearance();
             }
             Msg::Reload => {
                 let Some(w) = target else { return };

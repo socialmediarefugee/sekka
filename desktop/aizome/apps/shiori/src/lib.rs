@@ -9,6 +9,7 @@
 //! stands in is made from other zooms' drawings (`standin`).
 
 pub mod app;
+pub mod appearance;
 pub mod document;
 pub mod engine;
 pub mod fonts;
@@ -18,6 +19,7 @@ pub mod pages;
 pub mod pdftext;
 pub mod places;
 pub mod protocol;
+pub mod settings;
 pub mod standin;
 pub mod text;
 pub mod ui;

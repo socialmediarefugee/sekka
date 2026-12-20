@@ -903,10 +903,24 @@ is put together, is in `docs/shiori.md`.
   shadow, fitted to the window's width at first. Zoom with ❖+/❖−,
   ❖-scroll and pinches about the pointer, ❖0 for 100% (a page point to a
   screen point), ❖8 to fit the width, ❖9 the page. The toolbar has the
-  sidebar, the previous and next page, the zoom and Find, with
-  `Page 12 of 340 · 125%` at its right, which asks which page to go to
-  when pressed. Full Screen (⌃❖F) shows the pages alone, and Find while
-  it's open; Escape leaves it.
+  sidebar, the previous and next page, the zoom, Find, the Dark Pages
+  toggle (⇧❖D), and the Protan Color Assist control (⇧⌥❖P to cycle,
+  right-click to pick a level), with `Page 12 of 340 · 125%` at its right,
+  which asks which page to go to when pressed. Full Screen (⌃❖F) shows the
+  pages alone, and Find while it's open; Escape leaves it.
+- **Page appearance and color assist**: switch between Original (default)
+  and Dark pages (near-black `#090B0E` paper with muted light `#C8CCD2` ink)
+  from the toolbar or **View ▸ Page Appearance** (`⇧❖D`) without reloading
+  the document or modifying the PDF. **View ▸ Protan Color Assist** (`⇧⌥❖P`
+  to cycle, `⌥❖P` to toggle; `Off (0%)`, `Mild (40%)`, `Moderate (70%)`,
+  `Strong (100%)`) offers optional daltonization for protan-type color vision
+  deficiency, independent of Dark pages. Whenever Protan Color Assist is above
+  0%, the toolbar shows a high-contrast blue active indicator (`Protan 40%` /
+  `70%` / `100%` with a 3-bar strength gauge) that remains clearly visible
+  under protanopia and protanomaly without relying on red/green cues.
+  Preferences persist in `$XDG_CONFIG_HOME/aizome/shiori.json`. Because dark
+  mode operates on rendered page tiles, embedded photographs and illustrations
+  also have their lightness reversed.
 - **Moving about**: scrolling, Space and ⇧Space, Page Up and Down, the
   arrows (← and → turn pages when the page fits across), Home and End;
   dragging with the middle button, for pages zoomed wider than the

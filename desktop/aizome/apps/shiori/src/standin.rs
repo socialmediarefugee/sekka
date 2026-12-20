@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use aizome_kit::prelude::Image;
 
+use crate::appearance::PageAppearance;
 use crate::protocol::TileKey;
 
 /// Rows of a stand-in made together on a thread.
@@ -38,6 +39,12 @@ type Source<'a> = (TileKey, &'a [[u8; 4]]);
 /// any part of the page. What none of them has is paper. Those with
 /// nothing to stand in from are left out.
 pub fn make(wanted: Vec<(TileKey, Vec<(TileKey, Image)>)>) -> Vec<(TileKey, Image)> {
+    make_with(wanted, PageAppearance::ORIGINAL)
+}
+
+/// Like [`make`], transforming each band into `appearance` in place on the
+/// same worker threads once its source tiles have been blended onto paper.
+pub fn make_with(wanted: Vec<(TileKey, Vec<(TileKey, Image)>)>, appearance: PageAppearance) -> Vec<(TileKey, Image)> {
     // Each one's drawings in sizes, the furthest from its own first.
     let jobs: Vec<(TileKey, Vec<Vec<Source>>)> = wanted
         .iter()
@@ -123,6 +130,9 @@ pub fn make(wanted: Vec<(TileKey, Vec<(TileKey, Image)>)>) -> Vec<(TileKey, Imag
                 for (s, px) in same {
                     draw_from(k, ys.clone(), rows, s, px);
                 }
+            }
+            if !appearance.is_original() {
+                appearance.transform_premultiplied_in_place_serial(rows);
             }
         }
     };
@@ -382,5 +392,20 @@ mod tests {
         let all = make(wanted);
         assert_eq!(all.len(), 4);
         assert_eq!(all[2].1.premultiplied_pixels(), one[0].1.premultiplied_pixels());
+    }
+
+    #[test]
+    fn dark_standin_transforms_scaled_ink_and_uncovered_paper() {
+        use crate::appearance::{DARK_BG, DARK_FG};
+        let k = key((200, 200), (0, 0), 200, 200);
+        // Top half of source page is solid black ink; bottom half is uncovered (paper).
+        let top = key((100, 100), (0, 0), 100, 50);
+        let black =
+            Image::from_premultiplied_rgba(top.w, top.h, [0, 0, 0, 255].repeat((top.w * top.h) as usize)).unwrap();
+        let made = make_with(vec![(k, vec![(top, black)])], PageAppearance::DARK);
+        assert_eq!(made.len(), 1);
+        let img = &made[0].1;
+        assert_eq!(at(img, 100, 20), [DARK_FG[0], DARK_FG[1], DARK_FG[2], 255]);
+        assert_eq!(at(img, 100, 180), [DARK_BG[0], DARK_BG[1], DARK_BG[2], 255]);
     }
 }
